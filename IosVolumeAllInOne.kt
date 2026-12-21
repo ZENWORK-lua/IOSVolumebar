@@ -2662,26 +2662,6 @@ class VolumeAccessibilityService : AccessibilityService() {
         }
     }
 
-        val cSize = UiMath.dp(this, cfg.circleSizeDp.toFloat()).roundToInt()
-        val cGap = UiMath.dp(this, cfg.circleGapDp.toFloat()).roundToInt()
-        val cWin = cSize + UiMath.dp(this, 18f).roundToInt()
-        val barCenterXOffset = UiMath.dp(this, cfg.edgeMarginDp + cfg.expandedWidthDp * 0.5f).roundToInt()
-
-        circleLp?.let { lp ->
-            lp.gravity = Gravity.TOP or horizGravity
-            lp.width = cWin
-            lp.height = cWin
-            lp.x = (barCenterXOffset - cWin / 2).coerceAtLeast(0)
-            lp.y = (topY + UiMath.dp(this, cfg.barHeightDp.toFloat()).roundToInt() + cGap - UiMath.dp(this, 9f).roundToInt()).coerceAtLeast(0)
-            applyCutoutMode(lp)
-            circleView?.let { v ->
-                if (v.windowToken != null) {
-                    try { wm.updateViewLayout(v, lp) } catch (_: Throwable) {}
-                }
-            }
-        }
-    }
-
     private fun reloadConfig() {
         if (!initialized) return
         cfg = store.load()
