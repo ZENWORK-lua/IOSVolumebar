@@ -1,5 +1,6 @@
-name: Build iOS Volume APK
-
+      - name: Android SDK 35 kur
+        uses: android-actions/setup-android@v3
+        
 on:
   push:
     branches: [main, master]
