@@ -1752,7 +1752,7 @@ class VolumeAccessibilityService : AccessibilityService() {
         override fun run() {
             if (!initialized || heldDirection == 0 || !cfg.enabled) return
             handleVolumeKey(heldDirection, isRepeat = true)
-            handler.postDelayed(this, 75L) // Hızı buradan ayarlayabilirsin (60-90ms ideal)
+            handler.postDelayed(this, 35L) // Hızı buradan ayarlayabilirsin (60-90ms ideal)
         }
     }
     
