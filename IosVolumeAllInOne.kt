@@ -13,7 +13,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.SharedPreferences
-import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Bitmap
@@ -31,13 +30,10 @@ import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.media.AudioManager
-import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.os.PowerManager
-import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -65,6 +61,7 @@ import android.widget.Toast
 import org.json.JSONArray
 import org.json.JSONObject
 import java.lang.ref.WeakReference
+import java.util.Locale
 import java.util.Random
 import java.util.function.Consumer
 import kotlin.math.PI
@@ -677,6 +674,18 @@ private object UiMath {
     fun dp(ctx: Context, v: Float): Float =
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, ctx.resources.displayMetrics)
 
+    // Android 11-17 / One UI edge-to-edge ekranlarda gercek fiziksel yuksekligi alir
+    fun getRealScreenHeightPx(ctx: Context): Int {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                val wm = ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+                val h = wm.currentWindowMetrics.bounds.height()
+                if (h > 0) return h
+            } catch (_: Throwable) {}
+        }
+        return ctx.resources.displayMetrics.heightPixels
+    }
+
     fun lerp(a: Float, b: Float, t: Float): Float = a + (b - a) * t
 
     fun lerpColor(c1: Int, c2: Int, t: Float): Int {
@@ -785,7 +794,11 @@ private object UiMath {
         val top = accentFillTopColor(cfg, isBarDark)
         if (!cfg.gradientFillEnabled) return top
         return when {
-            cfg.useCustomColors -> lerpColor(top, if (isColorLight(top)) Color.rgb(180, 188, 200) else Color.rgb(14, 18, 28), 0.36f)
+            cfg.useCustomColors -> lerpColor(
+                top,
+                if (isColorLight(top)) Color.rgb(180, 188, 200) else Color.rgb(14, 18, 28),
+                0.36f
+            )
             cfg.accentPreset == PrefsConfig.ACCENT_TITANIUM -> Color.rgb(162, 165, 174)
             cfg.accentPreset == PrefsConfig.ACCENT_OBSIDIAN -> Color.rgb(16, 48, 92)
             cfg.accentPreset == PrefsConfig.ACCENT_BLUE -> Color.rgb(0, 74, 198)
@@ -824,7 +837,7 @@ private object UiMath {
     }
 
     fun colorToHex(color: Int): String =
-        String.format("#%06X", 0xFFFFFF and color)
+        String.format(Locale.US, "#%06X", 0xFFFFFF and color)
 
     fun parseHexColor(raw: String): Int? {
         val cleaned = raw.trim().removePrefix("#")
@@ -893,10 +906,18 @@ private class BezelDropView(context: Context) : View(context) {
             drawDrop(canvas, bezelX, dir, downCy, extensionPx * 0.85f, thicknessPx, calPaint, false)
         }
         if (upAmount > 0.008f) {
-            drawDrop(canvas, bezelX, dir, upCy, extensionPx * upAmount.coerceIn(0f, 1.35f), thicknessPx, dropPaint, contourEnabled)
+            drawDrop(
+                canvas, bezelX, dir, upCy,
+                extensionPx * upAmount.coerceIn(0f, 1.35f),
+                thicknessPx, dropPaint, contourEnabled
+            )
         }
         if (downAmount > 0.008f) {
-            drawDrop(canvas, bezelX, dir, downCy, extensionPx * downAmount.coerceIn(0f, 1.35f), thicknessPx, dropPaint, contourEnabled)
+            drawDrop(
+                canvas, bezelX, dir, downCy,
+                extensionPx * downAmount.coerceIn(0f, 1.35f),
+                thicknessPx, dropPaint, contourEnabled
+            )
         }
     }
 
@@ -968,6 +989,11 @@ private class BridgeCircleView(
     var ringerMode: Int = AudioManager.RINGER_MODE_NORMAL
     private var pressScale: Float = 1f
 
+    override fun performClick(): Boolean {
+        super.performClick()
+        return true
+    }
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (revealProgress < 0.25f) return false
         when (event.actionMasked) {
@@ -979,6 +1005,7 @@ private class BridgeCircleView(
             MotionEvent.ACTION_UP -> {
                 pressScale = 1f
                 invalidate()
+                performClick()
                 onTap()
                 return true
             }
@@ -1056,7 +1083,6 @@ private class BridgeCircleView(
     private fun drawRingerModeIcon(canvas: Canvas, cx: Float, cy: Float, ir: Float) {
         when (ringerMode) {
             AudioManager.RINGER_MODE_VIBRATE -> {
-                // Telefon govdesi + sag/sol titresim dalgalari
                 tempRect.set(cx - ir * 0.42f, cy - ir * 0.72f, cx + ir * 0.42f, cy + ir * 0.72f)
                 canvas.drawRoundRect(tempRect, ir * 0.18f, ir * 0.18f, iconPaint)
                 canvas.drawLine(cx - ir * 0.78f, cy - ir * 0.40f, cx - ir * 0.88f, cy, iconPaint)
@@ -1065,12 +1091,10 @@ private class BridgeCircleView(
                 canvas.drawLine(cx + ir * 0.88f, cy, cx + ir * 0.78f, cy + ir * 0.40f, iconPaint)
             }
             AudioManager.RINGER_MODE_SILENT -> {
-                // Zil + ustu cizili
                 drawBell(canvas, cx, cy, ir)
                 canvas.drawLine(cx - ir * 0.82f, cy - ir * 0.78f, cx + ir * 0.82f, cy + ir * 0.78f, iconPaint)
             }
             else -> {
-                // Normal Zil (Sesli)
                 drawBell(canvas, cx, cy, ir)
             }
         }
@@ -1079,11 +1103,19 @@ private class BridgeCircleView(
     private fun drawBell(canvas: Canvas, cx: Float, cy: Float, ir: Float) {
         tempPath.reset()
         tempPath.moveTo(cx, cy - ir * 0.72f)
-        tempPath.cubicTo(cx - ir * 0.56f, cy - ir * 0.72f, cx - ir * 0.62f, cy - ir * 0.05f, cx - ir * 0.66f, cy + ir * 0.28f)
+        tempPath.cubicTo(
+            cx - ir * 0.56f, cy - ir * 0.72f,
+            cx - ir * 0.62f, cy - ir * 0.05f,
+            cx - ir * 0.66f, cy + ir * 0.28f
+        )
         tempPath.lineTo(cx - ir * 0.82f, cy + ir * 0.48f)
         tempPath.lineTo(cx + ir * 0.82f, cy + ir * 0.48f)
         tempPath.lineTo(cx + ir * 0.66f, cy + ir * 0.28f)
-        tempPath.cubicTo(cx + ir * 0.62f, cy - ir * 0.05f, cx + ir * 0.56f, cy - ir * 0.72f, cx, cy - ir * 0.72f)
+        tempPath.cubicTo(
+            cx + ir * 0.62f, cy - ir * 0.05f,
+            cx + ir * 0.56f, cy - ir * 0.72f,
+            cx, cy - ir * 0.72f
+        )
         tempPath.close()
         canvas.drawPath(tempPath, iconFillPaint)
         canvas.drawCircle(cx, cy + ir * 0.68f, ir * 0.16f, iconFillPaint)
@@ -1169,10 +1201,21 @@ private class VolumeOverlayView(
     private val srcPts = FloatArray(8)
     private val dstPts = FloatArray(8)
 
-    private var cachedSheenTop = -1f
-    private var cachedSheenBottom = -1f
+    // 120Hz GC-dostu Matrix shader onbellekleri
     private var cachedSheenDark = true
     private var cachedSheenShader: LinearGradient? = null
+    private val sheenShaderMatrix = Matrix()
+
+    private var cachedFillTopColor = 0
+    private var cachedFillBotColor = 0
+    private var cachedFillAlphaQ = -1
+    private var cachedFillShader: LinearGradient? = null
+    private val fillShaderMatrix = Matrix()
+
+    private var cachedIconUnfilledRgb = 0
+    private var cachedIconFilledRgb = 0
+    private var cachedIconShader: LinearGradient? = null
+    private val iconShaderMatrix = Matrix()
 
     var isRightSide: Boolean = true
     var edgeMarginPx: Float = UiMath.dp(context, 9f)
@@ -1224,6 +1267,11 @@ private class VolumeOverlayView(
     private var lastTouchY = 0f
     private var downTouchY = 0f
 
+    override fun performClick(): Boolean {
+        super.performClick()
+        return true
+    }
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (!touchDragEnabled || visVal < 0.25f) return false
         when (event.actionMasked) {
@@ -1256,8 +1304,11 @@ private class VolumeOverlayView(
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 if (isDraggingTouch) {
                     isDraggingTouch = false
-                    if (abs(event.y - downTouchY) < UiMath.dp(context, 4f) && isCollapsedState) {
-                        listener.onExpandRequested()
+                    if (event.actionMasked == MotionEvent.ACTION_UP) {
+                        performClick()
+                        if (abs(event.y - downTouchY) < UiMath.dp(context, 4f) && isCollapsedState) {
+                            listener.onExpandRequested()
+                        }
                     }
                     listener.onDragEnd()
                 }
@@ -1271,7 +1322,6 @@ private class VolumeOverlayView(
         val vis = visVal.coerceIn(0f, 1f)
         if (vis <= 0.005f) return
 
-        // Overshoot'a izin ver (bounce efekti ~%107 genislemeye kadar esneyebilir)
         val exp = expandVal.coerceIn(0f, 1.16f)
         val expClamped = exp.coerceIn(0f, 1f)
 
@@ -1281,7 +1331,6 @@ private class VolumeOverlayView(
             pulseVal * UiMath.dp(context, 2.6f) - widthSqueeze)
             .coerceAtLeast(UiMath.dp(context, 4f))
 
-        // Acilis cikis noktasi (barin kendi kutusuna gore: ust / orta / alt)
         val baseTop = verticalPadPx
         val baseBottom = verticalPadPx + barHeightPx
         val anchorY = when (openAnchor) {
@@ -1290,13 +1339,11 @@ private class VolumeOverlayView(
             else -> baseTop + barHeightPx * 0.5f
         }
 
-        // Elastik / Bezell Morph / Acili animasyon dikey boy carpani
         val vScale = when (openAnimStyle) {
             PrefsConfig.OPEN_ELASTIC_ACCORDION -> (0.28f + 0.72f * verticalMorphVal).coerceIn(0.24f, 1.12f)
             PrefsConfig.OPEN_BEZEL_MORPH -> (0.38f + 0.62f * verticalMorphVal).coerceIn(0.32f, 1.10f)
             PrefsConfig.OPEN_ANGLED_IOS26 -> (0.76f + 0.24f * expClamped).coerceIn(0.72f, 1.06f)
             else -> {
-                // Hafif hacim koruyan nefes alma (bouncy acilista dikeyde de canli hisseder)
                 val breathe = if (openAnimStyle == PrefsConfig.OPEN_BOUNCE && exp > 1f) {
                     1f - (exp - 1f) * 0.22f
                 } else 1f
@@ -1310,7 +1357,6 @@ private class VolumeOverlayView(
         val curBottom = anchorY + halfBelow + glideOffsetPx + if (stretchPx < 0f) -stretchPx else 0f
         val pillH = (curBottom - curTop).coerceAtLeast(UiMath.dp(context, 18f))
 
-        // Sabit kenar capasi: COLLAPSED_PILL halinde bosluk sabit, yalnizca DISMISSING disari kayar
         val slideProgress = if (vis < 0.999f) 1f - UiMath.easeOutCubic(vis) else 0f
         val slideOutPx = if (tightBlurWindow) 0f else (curW + edgeMarginPx + UiMath.dp(context, 8f)) * slideProgress
 
@@ -1337,7 +1383,7 @@ private class VolumeOverlayView(
 
         canvas.save()
 
-        // iOS 26 Tarzi Acili Perspektif: bir kenar onde, diger kenar sonradan toparlanir
+        // iOS 26 Tarzi Acili Perspektif
         if (openAnimStyle == PrefsConfig.OPEN_ANGLED_IOS26 && abs(skewVal) > 0.004f && curW > 4f && pillH > 12f) {
             val s = skewVal.coerceIn(-1.2f, 1.2f)
             val lagY = min(pillH * 0.16f, UiMath.dp(context, 18f)) * abs(s)
@@ -1354,7 +1400,6 @@ private class VolumeOverlayView(
             srcPts[6] = pillRect.left; srcPts[7] = pillRect.bottom
 
             if (isRightSide) {
-                // Sag kenar barin arkasinda hafif gecikerek toparlanir, sol kenar erken acilir
                 dstPts[0] = pillRect.left - leadInsetX * 0.35f
                 dstPts[1] = pillRect.top + if (openAnchor == PrefsConfig.ANCHOR_BOTTOM) lagY * 0.25f else 0f
                 dstPts[2] = pillRect.right
@@ -1378,7 +1423,7 @@ private class VolumeOverlayView(
             }
         }
 
-        // Yumusak golge (mat camda derinlik verir)
+        // Yumusak golge
         if (!blurActive && vis > 0.08f) {
             shadowRect.set(
                 pillRect.left,
@@ -1407,59 +1452,71 @@ private class VolumeOverlayView(
         canvas.clipPath(clipPath)
         canvas.drawRect(pillRect, trackPaint)
 
-        // Buzlu cam hissi veren ince gren dokusu (window blur gerektirmez)
+        // Buzlu cam gren dokusu
         if (grainEnabled && !blurActive && vis > 0.1f) {
             grainPaint.shader = UiMath.getGrainShader()
             grainPaint.alpha = (grainStrengthPct * 2.2f * vis).roundToInt().coerceIn(0, 150)
             canvas.drawRect(pillRect, grainPaint)
         }
 
-        // Ust yuzey yumusak parlama gecisi
+        // Ust yuzey parlama gecisi (sifir tahsisli matrix shader)
         if (edgeHighlight && expClamped > 0.15f) {
-            if (cachedSheenShader == null ||
-                cachedSheenTop != pillRect.top ||
-                cachedSheenBottom != pillRect.bottom ||
-                cachedSheenDark != isBarDark
-            ) {
-                cachedSheenTop = pillRect.top
-                cachedSheenBottom = pillRect.bottom
+            if (cachedSheenShader == null || cachedSheenDark != isBarDark) {
                 cachedSheenDark = isBarDark
                 cachedSheenShader = LinearGradient(
-                    0f, pillRect.top,
-                    0f, pillRect.bottom,
+                    0f, 0f, 0f, 1f,
                     if (isBarDark) Color.argb(38, 255, 255, 255) else Color.argb(65, 255, 255, 255),
                     Color.TRANSPARENT,
                     Shader.TileMode.CLAMP
                 )
             }
+            val sheenSpan = (pillRect.bottom - pillRect.top).coerceAtLeast(1f)
+            sheenShaderMatrix.reset()
+            sheenShaderMatrix.setScale(1f, sheenSpan)
+            sheenShaderMatrix.postTranslate(0f, pillRect.top)
+            cachedSheenShader?.setLocalMatrix(sheenShaderMatrix)
             sheenPaint.shader = cachedSheenShader
             sheenPaint.alpha = (255 * vis * expClamped).roundToInt().coerceIn(0, 255)
             canvas.drawRect(pillRect, sheenPaint)
         }
 
-        // Doluluk katmani (Sivi dalga + butunlesik gradyan)
+        // Doluluk katmani (Sivi dalga + matrix tabanli gradyan)
         val vol = volumeNorm.coerceIn(0f, 1f)
         val fillTop = pillRect.bottom - pillH * vol
         val fillAlpha = (((fillOpacityPct * 2.55f) * vis).roundToInt()).coerceIn(0, 255)
-        val fTop = Color.argb(fillAlpha, Color.red(fillTopColor), Color.green(fillTopColor), Color.blue(fillTopColor))
-        val fBot = Color.argb(fillAlpha, Color.red(fillBottomColor), Color.green(fillBottomColor), Color.blue(fillBottomColor))
 
         if (gradientFillEnabled) {
-            val blendedTop = UiMath.lerpColor(
-                Color.argb((fillAlpha * 0.65f).roundToInt(), Color.red(fillTopColor), Color.green(fillTopColor), Color.blue(fillTopColor)),
-                fTop,
-                (vol * 1.4f).coerceIn(0.35f, 1f)
-            )
-            fillPaint.shader = LinearGradient(
-                0f, fillTop,
-                0f, pillRect.bottom,
-                blendedTop,
-                fBot,
-                Shader.TileMode.CLAMP
-            )
+            val topBlendT = (vol * 1.4f).coerceIn(0.35f, 1f)
+            val topAlphaFactor = 0.65f + 0.35f * topBlendT
+            val alphaQ = (topAlphaFactor * 20f).roundToInt().coerceIn(13, 20)
+            if (cachedFillShader == null ||
+                cachedFillTopColor != fillTopColor ||
+                cachedFillBotColor != fillBottomColor ||
+                cachedFillAlphaQ != alphaQ
+            ) {
+                cachedFillTopColor = fillTopColor
+                cachedFillBotColor = fillBottomColor
+                cachedFillAlphaQ = alphaQ
+                val qTopAlpha = ((alphaQ / 20f) * 255f).roundToInt().coerceIn(0, 255)
+                val cTop = Color.argb(qTopAlpha, Color.red(fillTopColor), Color.green(fillTopColor), Color.blue(fillTopColor))
+                val cBot = Color.argb(255, Color.red(fillBottomColor), Color.green(fillBottomColor), Color.blue(fillBottomColor))
+                cachedFillShader = LinearGradient(0f, 0f, 0f, 1f, cTop, cBot, Shader.TileMode.CLAMP)
+            }
+            val fillSpan = (pillRect.bottom - fillTop).coerceAtLeast(1f)
+            fillShaderMatrix.reset()
+            fillShaderMatrix.setScale(1f, fillSpan)
+            fillShaderMatrix.postTranslate(0f, fillTop)
+            cachedFillShader?.setLocalMatrix(fillShaderMatrix)
+            fillPaint.shader = cachedFillShader
+            fillPaint.alpha = fillAlpha
         } else {
             fillPaint.shader = null
-            fillPaint.color = fTop
+            fillPaint.color = Color.argb(
+                fillAlpha,
+                Color.red(fillTopColor),
+                Color.green(fillTopColor),
+                Color.blue(fillTopColor)
+            )
         }
 
         if (vol > 0.002f) {
@@ -1485,20 +1542,15 @@ private class VolumeOverlayView(
         }
         fillPaint.shader = null
 
-        // Modern SF tarzi yumusak hoparlor ikonu & yuzde (keskin veya yumusak gradyan gecis)
+        // Modern SF tarzi yumusak hoparlor ikonu & yuzde
         if (expClamped > 0.28f && displayMode != PrefsConfig.DISPLAY_BAR_ONLY) {
             val contentAlpha = (((expClamped - 0.28f) / 0.52f).coerceIn(0f, 1f) * vis * 255f).roundToInt()
-            val unfilledColor = if (isBarDark) {
-                Color.argb(contentAlpha, 245, 245, 247)
-            } else {
-                Color.argb(contentAlpha, 28, 28, 32)
-            }
+            val unfilledRgb = if (isBarDark) Color.rgb(245, 245, 247) else Color.rgb(28, 28, 32)
             val filledIsLight = UiMath.isColorLight(fillBottomColor)
-            val filledColor = if (filledIsLight) {
-                Color.argb(contentAlpha, 24, 24, 28)
-            } else {
-                Color.argb(contentAlpha, 255, 255, 255)
-            }
+            val filledRgb = if (filledIsLight) Color.rgb(24, 24, 28) else Color.WHITE
+
+            val unfilledColor = Color.argb(contentAlpha, Color.red(unfilledRgb), Color.green(unfilledRgb), Color.blue(unfilledRgb))
+            val filledColor = Color.argb(contentAlpha, Color.red(filledRgb), Color.green(filledRgb), Color.blue(filledRgb))
 
             val cx = pillRect.centerX()
             val pShift = parallaxVal * UiMath.dp(context, 3.0f)
@@ -1508,17 +1560,23 @@ private class VolumeOverlayView(
             val pctY = pillRect.top + UiMath.dp(context, 22f) + pShift * 0.65f
 
             if (iconTransitionMode == PrefsConfig.TRANSITION_GRADIENT) {
+                if (cachedIconShader == null ||
+                    cachedIconUnfilledRgb != unfilledRgb ||
+                    cachedIconFilledRgb != filledRgb
+                ) {
+                    cachedIconUnfilledRgb = unfilledRgb
+                    cachedIconFilledRgb = filledRgb
+                    cachedIconShader = LinearGradient(0f, 0f, 0f, 1f, unfilledRgb, filledRgb, Shader.TileMode.CLAMP)
+                }
                 val band = UiMath.dp(context, 11f)
-                val grad = LinearGradient(
-                    0f, fillTop - band,
-                    0f, fillTop + band,
-                    unfilledColor,
-                    filledColor,
-                    Shader.TileMode.CLAMP
-                )
-                iconFillPaint.shader = grad
-                iconStrokePaint.shader = grad
-                textPaint.shader = grad
+                iconShaderMatrix.reset()
+                iconShaderMatrix.setScale(1f, (band * 2f).coerceAtLeast(1f))
+                iconShaderMatrix.postTranslate(0f, fillTop - band)
+                cachedIconShader?.setLocalMatrix(iconShaderMatrix)
+
+                iconFillPaint.shader = cachedIconShader
+                iconStrokePaint.shader = cachedIconShader
+                textPaint.shader = cachedIconShader
                 drawSmoothSpeakerIcon(canvas, cx, iconCy, iconSize, vol, unfilledColor, useShader = true)
                 if (displayMode == PrefsConfig.DISPLAY_ICON_PERCENT) {
                     drawPercentText(canvas, cx, pctY, curW, vol, unfilledColor, useShader = true)
@@ -1527,7 +1585,6 @@ private class VolumeOverlayView(
                 iconStrokePaint.shader = null
                 textPaint.shader = null
             } else {
-                // Keskin ters maske (clipRect)
                 canvas.save()
                 canvas.clipRect(pillRect.left, pillRect.top, pillRect.right, fillTop)
                 drawSmoothSpeakerIcon(canvas, cx, iconCy, iconSize, vol, unfilledColor, useShader = false)
@@ -1572,12 +1629,16 @@ private class VolumeOverlayView(
         useShader: Boolean
     ) {
         val pct = (vol * 100f).roundToInt()
-        if (!useShader) textPaint.color = color else textPaint.color = Color.WHITE
+        if (!useShader) {
+            textPaint.color = color
+        } else {
+            textPaint.color = Color.WHITE
+            textPaint.alpha = Color.alpha(color)
+        }
         textPaint.textSize = (curW * 0.27f).coerceIn(UiMath.dp(context, 10f), UiMath.dp(context, 13.5f))
         canvas.drawText(pct.toString(), cx, baselineY, textPaint)
     }
 
-    // Yumusatilmis SF Symbols tarzinda hoparlor + olceklenerek acilan dalgalar
     private fun drawSmoothSpeakerIcon(
         canvas: Canvas,
         cx: Float,
@@ -1602,7 +1663,6 @@ private class VolumeOverlayView(
 
         val ox = cx - s * 0.16f
         speakerPath.reset()
-        // Yumusak yuvarlatilmis govde + koni
         speakerPath.moveTo(ox - s * 0.56f, cy - s * 0.30f)
         speakerPath.quadTo(ox - s * 0.76f, cy - s * 0.30f, ox - s * 0.76f, cy - s * 0.10f)
         speakerPath.lineTo(ox - s * 0.76f, cy + s * 0.10f)
@@ -1622,7 +1682,6 @@ private class VolumeOverlayView(
             return
         }
 
-        // Dalgalar aniden degil, ses yuzdesiyle kademeli olcek + opaklik kazanarak acilir
         val thresholds = floatArrayOf(0.02f, 0.34f, 0.66f)
         for (i in 0..2) {
             val t = ((vol - thresholds[i]) / 0.24f).coerceIn(0f, 1f)
@@ -1645,8 +1704,9 @@ class VolumeAccessibilityService : AccessibilityService() {
     private lateinit var store: PrefsStore
     private lateinit var audioManager: AudioManager
     private lateinit var wm: WindowManager
-    private lateinit var powerManager: PowerManager
 
+    private var initialized = false
+    private var receiversRegistered = false
     private var cfg: PrefsConfig = PrefsConfig()
     private var state: VolumeState = VolumeState.HIDDEN
     private var activePackage: String = ""
@@ -1728,12 +1788,14 @@ class VolumeAccessibilityService : AccessibilityService() {
 
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent?.action == Intent.ACTION_SCREEN_OFF) {
-                forceHideImmediate()
-            } else if (intent?.action == AudioManager.RINGER_MODE_CHANGED_ACTION) {
-                circleView?.let {
-                    it.ringerMode = audioManager.ringerMode
-                    it.invalidate()
+            if (!initialized) return
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> forceHideImmediate()
+                AudioManager.RINGER_MODE_CHANGED_ACTION -> {
+                    circleView?.let {
+                        it.ringerMode = safeRingerMode()
+                        it.invalidate()
+                    }
                 }
             }
         }
@@ -1741,6 +1803,7 @@ class VolumeAccessibilityService : AccessibilityService() {
 
     private val configReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
+            if (!initialized) return
             when (intent?.action) {
                 ACTION_RELOAD_CONFIG -> reloadConfig()
                 ACTION_PREVIEW_TRIGGER -> triggerManualPreview(
@@ -1756,9 +1819,11 @@ class VolumeAccessibilityService : AccessibilityService() {
 
     private val blurListener = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         Consumer<Boolean> { enabled ->
+            if (!initialized) return@Consumer
             blurEnabledOnWindow = enabled
             barView?.blurActive = enabled && cfg.blurEnabled
             barView?.invalidate()
+            updateWindowLayouts()
         }
     } else null
 
@@ -1768,29 +1833,36 @@ class VolumeAccessibilityService : AccessibilityService() {
         store = PrefsStore(this)
         audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
-        powerManager = getSystemService(Context.POWER_SERVICE) as PowerManager
         cfg = store.load()
 
-        serviceInfo = serviceInfo?.apply {
-            flags = flags or AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS
-        }
+        try {
+            val info = serviceInfo ?: AccessibilityServiceInfo()
+            info.flags = info.flags or AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS
+            info.eventTypes = info.eventTypes or AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+            serviceInfo = info
+        } catch (_: Throwable) {}
 
+        removeOverlayViews()
+        unregisterReceiversSafe()
+        initialized = true
         createOverlayViews()
         registerReceivers()
         applyConfigToViews()
     }
 
     override fun onDestroy() {
-        super.onDestroy()
         if (instanceRef?.get() === this) instanceRef = null
         stopChoreographer()
         handler.removeCallbacksAndMessages(null)
-        try { unregisterReceiver(screenReceiver) } catch (_: Throwable) {}
-        try { unregisterReceiver(configReceiver) } catch (_: Throwable) {}
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && blurListener != null) {
+        unregisterReceiversSafe()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && blurListener != null && initialized) {
             try { wm.removeCrossWindowBlurEnabledListener(blurListener) } catch (_: Throwable) {}
         }
-        removeOverlayViews()
+        if (initialized) {
+            removeOverlayViews()
+        }
+        initialized = false
+        super.onDestroy()
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -1801,21 +1873,36 @@ class VolumeAccessibilityService : AccessibilityService() {
     }
 
     override fun onInterrupt() {
-        forceHideImmediate()
+        if (initialized) forceHideImmediate()
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        if (!initialized) return
         if (newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE &&
             cfg.landscapeMode == PrefsConfig.LANDSCAPE_HIDE
         ) {
             forceHideImmediate()
         }
+        dropView?.screenHeightPx = UiMath.getRealScreenHeightPx(this)
+        val isDark = isBarDarkNow()
+        barView?.let {
+            it.isBarDark = isDark
+            it.fillTopColor = UiMath.accentFillTopColor(cfg, isDark)
+            it.fillBottomColor = UiMath.accentFillBottomColor(cfg, isDark)
+            it.trackBaseColor = UiMath.trackBaseColor(cfg, isDark)
+            it.invalidate()
+        }
+        circleView?.let {
+            it.isBarDark = isDark
+            it.trackBaseColor = UiMath.trackBaseColor(cfg, isDark)
+            it.invalidate()
+        }
         updateWindowLayouts()
     }
 
     override fun onKeyEvent(event: KeyEvent): Boolean {
-        if (!cfg.enabled) return false
+        if (!initialized || !cfg.enabled) return false
         if (event.keyCode != KeyEvent.KEYCODE_VOLUME_UP &&
             event.keyCode != KeyEvent.KEYCODE_VOLUME_DOWN
         ) {
@@ -1838,12 +1925,20 @@ class VolumeAccessibilityService : AccessibilityService() {
             handleVolumeKey(dir, isRepeat = event.repeatCount > 0)
         } else if (event.action == KeyEvent.ACTION_UP) {
             if (event.keyCode == KeyEvent.KEYCODE_VOLUME_UP) {
+                handler.removeCallbacks(dropUpReleaseRunnable)
                 handler.postDelayed(dropUpReleaseRunnable, 40L)
             } else {
+                handler.removeCallbacks(dropDownReleaseRunnable)
                 handler.postDelayed(dropDownReleaseRunnable, 40L)
             }
         }
         return true
+    }
+
+    private fun safeRingerMode(): Int = try {
+        audioManager.ringerMode
+    } catch (_: Throwable) {
+        AudioManager.RINGER_MODE_NORMAL
     }
 
     private fun resolveTargetStream(): Int {
@@ -1851,7 +1946,7 @@ class VolumeAccessibilityService : AccessibilityService() {
             PrefsConfig.STREAM_MEDIA -> AudioManager.STREAM_MUSIC
             PrefsConfig.STREAM_RING -> AudioManager.STREAM_RING
             else -> {
-                val mode = audioManager.mode
+                val mode = try { audioManager.mode } catch (_: Throwable) { AudioManager.MODE_NORMAL }
                 if (mode == AudioManager.MODE_IN_CALL || mode == AudioManager.MODE_IN_COMMUNICATION) {
                     AudioManager.STREAM_VOICE_CALL
                 } else {
@@ -2046,6 +2141,8 @@ class VolumeAccessibilityService : AccessibilityService() {
         handler.removeCallbacks(collapseRunnable)
         handler.removeCallbacks(dismissRunnable)
         handler.removeCallbacks(circleShowRunnable)
+        handler.removeCallbacks(dropUpReleaseRunnable)
+        handler.removeCallbacks(dropDownReleaseRunnable)
         stopChoreographer()
         state = VolumeState.HIDDEN
         expandSpring.snapTo(0f)
@@ -2060,6 +2157,7 @@ class VolumeAccessibilityService : AccessibilityService() {
         morphSpring.snapTo(1f)
         skewSpring.snapTo(0f)
         glideSpring.snapTo(0f)
+        barView?.waveVel = 0f
         setOverlayVisibility(View.GONE)
     }
 
@@ -2091,6 +2189,8 @@ class VolumeAccessibilityService : AccessibilityService() {
             if (abs(bar.waveVel) > 0.04f) {
                 wavePhase += dt * 11f
                 busy = true
+            } else {
+                bar.waveVel = 0f
             }
         }
         return busy
@@ -2163,7 +2263,8 @@ class VolumeAccessibilityService : AccessibilityService() {
     }
 
     private fun cycleRingerMode() {
-        val next = when (audioManager.ringerMode) {
+        val current = safeRingerMode()
+        val next = when (current) {
             AudioManager.RINGER_MODE_NORMAL -> AudioManager.RINGER_MODE_VIBRATE
             AudioManager.RINGER_MODE_VIBRATE -> AudioManager.RINGER_MODE_SILENT
             else -> AudioManager.RINGER_MODE_NORMAL
@@ -2181,11 +2282,12 @@ class VolumeAccessibilityService : AccessibilityService() {
         try {
             audioManager.ringerMode = next
         } catch (_: Throwable) {}
+        val updated = safeRingerMode()
         circleView?.let {
-            it.ringerMode = audioManager.ringerMode
+            it.ringerMode = updated
             it.invalidate()
         }
-        val label = when (audioManager.ringerMode) {
+        val label = when (updated) {
             AudioManager.RINGER_MODE_VIBRATE -> "Titreşim"
             AudioManager.RINGER_MODE_SILENT -> "Sessiz"
             else -> "Sesli"
@@ -2194,8 +2296,12 @@ class VolumeAccessibilityService : AccessibilityService() {
     }
 
     private fun hasDndAccess(): Boolean {
-        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        return nm.isNotificationPolicyAccessGranted
+        return try {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.isNotificationPolicyAccessGranted
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     private fun openSystemVolumePanel() {
@@ -2224,10 +2330,20 @@ class VolumeAccessibilityService : AccessibilityService() {
         } catch (_: Throwable) {}
     }
 
+    private fun applyCutoutMode(lp: WindowManager.LayoutParams) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        }
+    }
+
+    @Suppress("RtlHardcoded")
     private fun createOverlayViews() {
-        val dm = resources.displayMetrics
+        val realH = UiMath.getRealScreenHeightPx(this)
         val type = WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
         val baseFlags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
             WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
             WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
@@ -2235,12 +2351,13 @@ class VolumeAccessibilityService : AccessibilityService() {
         dropView = BezelDropView(this).apply { visibility = View.GONE }
         dropLp = WindowManager.LayoutParams(
             UiMath.dp(this, 36f).roundToInt(),
-            dm.heightPixels,
+            realH,
             type,
             baseFlags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
             PixelFormat.TRANSLUCENT
         ).apply {
-            gravity = Gravity.TOP or Gravity.END
+            gravity = Gravity.TOP or Gravity.RIGHT
+            applyCutoutMode(this)
         }
 
         barView = VolumeOverlayView(this, object : VolumeOverlayView.InteractionListener {
@@ -2248,10 +2365,13 @@ class VolumeAccessibilityService : AccessibilityService() {
                 state = VolumeState.EXPANDED
                 expandSpring.target = 1f
                 if (cfg.circleEnabled) circleSpring.target = 1f
+                barView?.isCollapsedState = false
+                scheduleTimers()
                 ensureAnimating()
             }
 
             override fun onDragStart() {
+                activeStream = resolveTargetStream()
                 state = VolumeState.DRAGGING
                 handler.removeCallbacks(collapseRunnable)
                 handler.removeCallbacks(dismissRunnable)
@@ -2289,7 +2409,8 @@ class VolumeAccessibilityService : AccessibilityService() {
             baseFlags,
             PixelFormat.TRANSLUCENT
         ).apply {
-            gravity = Gravity.TOP or Gravity.END
+            gravity = Gravity.TOP or Gravity.RIGHT
+            applyCutoutMode(this)
         }
 
         circleView = BridgeCircleView(this) { handleCircleTap() }.apply { visibility = View.GONE }
@@ -2300,7 +2421,8 @@ class VolumeAccessibilityService : AccessibilityService() {
             baseFlags,
             PixelFormat.TRANSLUCENT
         ).apply {
-            gravity = Gravity.TOP or Gravity.END
+            gravity = Gravity.TOP or Gravity.RIGHT
+            applyCutoutMode(this)
         }
 
         try {
@@ -2312,14 +2434,14 @@ class VolumeAccessibilityService : AccessibilityService() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && blurListener != null) {
             try {
                 blurEnabledOnWindow = wm.isCrossWindowBlurEnabled
-                wm.addCrossWindowBlurEnabledListener(blurListener)
+                wm.addCrossWindowBlurEnabledListener(mainExecutor, blurListener)
             } catch (_: Throwable) {}
         }
     }
 
     private fun removeOverlayViews() {
         listOf(dropView, barView, circleView).forEach { v ->
-            if (v != null) {
+            if (v != null && v.windowToken != null) {
                 try { wm.removeView(v) } catch (_: Throwable) {}
             }
         }
@@ -2343,7 +2465,11 @@ class VolumeAccessibilityService : AccessibilityService() {
     private fun updateCalibrationPreview() {
         dropView?.let {
             it.calibrationPreview = calibrationActive
-            it.visibility = if (calibrationActive || (cfg.dropsEnabled && state != VolumeState.HIDDEN)) View.VISIBLE else View.GONE
+            it.visibility = if (calibrationActive || (cfg.dropsEnabled && state != VolumeState.HIDDEN)) {
+                View.VISIBLE
+            } else {
+                View.GONE
+            }
             it.invalidate()
         }
     }
@@ -2365,7 +2491,7 @@ class VolumeAccessibilityService : AccessibilityService() {
 
         dropView?.let { d ->
             d.isRightSide = isRight
-            d.screenHeightPx = resources.displayMetrics.heightPixels
+            d.screenHeightPx = UiMath.getRealScreenHeightPx(this)
             d.upYPercent = cfg.dropUpYPercent
             d.downYPercent = cfg.dropDownYPercent
             d.extensionPx = UiMath.dp(this, cfg.dropExtensionDp.toFloat())
@@ -2414,25 +2540,31 @@ class VolumeAccessibilityService : AccessibilityService() {
             c.grainEnabled = cfg.grainEnabled
             c.grainStrengthPct = cfg.grainStrengthPct
             c.trackBaseColor = UiMath.trackBaseColor(cfg, isDark)
-            c.ringerMode = audioManager.ringerMode
+            c.ringerMode = safeRingerMode()
             c.invalidate()
         }
 
         updateWindowLayouts()
     }
 
+    @Suppress("RtlHardcoded")
     private fun updateWindowLayouts() {
-        val dm = resources.displayMetrics
-        val h = dm.heightPixels
+        val h = UiMath.getRealScreenHeightPx(this)
         val isRight = cfg.side == PrefsConfig.SIDE_RIGHT
-        val horizGravity = if (isRight) Gravity.END else Gravity.START
+        // Donanim ses tuslarina fiziksel hiza icin LEFT/RIGHT kullanilir
+        val horizGravity = if (isRight) Gravity.RIGHT else Gravity.LEFT
         val topY = (h * (cfg.barTopPercent / 100f)).roundToInt()
 
         dropLp?.let { lp ->
             lp.gravity = Gravity.TOP or horizGravity
             lp.width = UiMath.dp(this, (cfg.dropExtensionDp + 18).toFloat()).roundToInt()
             lp.height = h
-            try { dropView?.let { wm.updateViewLayout(it, lp) } } catch (_: Throwable) {}
+            applyCutoutMode(lp)
+            dropView?.let { v ->
+                if (v.windowToken != null) {
+                    try { wm.updateViewLayout(v, lp) } catch (_: Throwable) {}
+                }
+            }
         }
 
         val barPadY = UiMath.dp(this, 14f).roundToInt()
@@ -2444,6 +2576,7 @@ class VolumeAccessibilityService : AccessibilityService() {
             lp.y = (topY - barPadY).coerceAtLeast(0)
             lp.width = barWinW
             lp.height = barWinH
+            applyCutoutMode(lp)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 if (cfg.blurEnabled && blurEnabledOnWindow) {
                     lp.flags = lp.flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
@@ -2453,7 +2586,11 @@ class VolumeAccessibilityService : AccessibilityService() {
                     lp.blurBehindRadius = 0
                 }
             }
-            try { barView?.let { wm.updateViewLayout(it, lp) } } catch (_: Throwable) {}
+            barView?.let { v ->
+                if (v.windowToken != null) {
+                    try { wm.updateViewLayout(v, lp) } catch (_: Throwable) {}
+                }
+            }
         }
 
         val cSize = UiMath.dp(this, cfg.circleSizeDp.toFloat()).roundToInt()
@@ -2466,14 +2603,21 @@ class VolumeAccessibilityService : AccessibilityService() {
             lp.width = cWin
             lp.height = cWin
             lp.x = (barCenterXOffset - cWin / 2).coerceAtLeast(0)
-            lp.y = (topY + UiMath.dp(this, cfg.barHeightDp.toFloat()).roundToInt() + cGap - UiMath.dp(this, 9f).roundToInt())
-            try { circleView?.let { wm.updateViewLayout(it, lp) } } catch (_: Throwable) {}
+            lp.y = (topY + UiMath.dp(this, cfg.barHeightDp.toFloat()).roundToInt() + cGap - UiMath.dp(this, 9f).roundToInt()).coerceAtLeast(0)
+            applyCutoutMode(lp)
+            circleView?.let { v ->
+                if (v.windowToken != null) {
+                    try { wm.updateViewLayout(v, lp) } catch (_: Throwable) {}
+                }
+            }
         }
     }
 
     private fun reloadConfig() {
+        if (!initialized) return
         cfg = store.load()
         applyConfigToViews()
+        updateCalibrationPreview()
         if (!cfg.enabled) forceHideImmediate()
     }
 
@@ -2487,13 +2631,25 @@ class VolumeAccessibilityService : AccessibilityService() {
             addAction(ACTION_PREVIEW_TRIGGER)
             addAction(ACTION_CALIBRATION_PREVIEW)
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            registerReceiver(screenReceiver, sf, Context.RECEIVER_NOT_EXPORTED)
-            registerReceiver(configReceiver, cf, Context.RECEIVER_NOT_EXPORTED)
-        } else {
-            registerReceiver(screenReceiver, sf)
-            registerReceiver(configReceiver, cf)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(screenReceiver, sf, Context.RECEIVER_NOT_EXPORTED)
+                registerReceiver(configReceiver, cf, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                registerReceiver(screenReceiver, sf)
+                registerReceiver(configReceiver, cf)
+            }
+            receiversRegistered = true
+        } catch (_: Throwable) {
+            receiversRegistered = false
         }
+    }
+
+    private fun unregisterReceiversSafe() {
+        if (!receiversRegistered) return
+        try { unregisterReceiver(screenReceiver) } catch (_: Throwable) {}
+        try { unregisterReceiver(configReceiver) } catch (_: Throwable) {}
+        receiversRegistered = false
     }
 
     companion object {
@@ -2527,14 +2683,14 @@ private class InfoDiagramView(
         strokeWidth = UiMath.dp(context, 2f)
         strokeCap = Paint.Cap.ROUND
     }
+    private val dashEffect = DashPathEffect(floatArrayOf(10f, 8f), 0f)
     private val rect = RectF()
     private val path = Path()
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        setMeasuredDimension(
-            MeasureSpec.getSize(widthMeasureSpec),
-            UiMath.dp(context, 108f).roundToInt()
-        )
+        val rawW = MeasureSpec.getSize(widthMeasureSpec)
+        val w = if (rawW > 0) rawW else UiMath.dp(context, 240f).roundToInt()
+        setMeasuredDimension(w, UiMath.dp(context, 108f).roundToInt())
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -2552,7 +2708,7 @@ private class InfoDiagramView(
                 linePaint.color = Color.rgb(10, 132, 255)
                 canvas.drawPath(path, linePaint)
                 linePaint.color = Color.argb(90, 255, 255, 255)
-                linePaint.pathEffect = DashPathEffect(floatArrayOf(10f, 8f), 0f)
+                linePaint.pathEffect = dashEffect
                 canvas.drawLine(w * 0.1f, h * 0.40f, w * 0.9f, h * 0.40f, linePaint)
                 linePaint.pathEffect = null
             }
@@ -2579,42 +2735,130 @@ private class InfoDiagramView(
 }
 
 // =========================================================================
-// 8. CANLI TEST ALANI (UYGULAMA ICI INTERAKTIF ONIZLEME)
+// 8. CANLI TEST ALANI (UYGULAMA ICI INTERAKTIF ONIZLEME + YAY ANIMASYONU)
 // =========================================================================
 
 private class LivePreviewStageView(context: Context) : View(context) {
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val cardPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val cardPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(26, 255, 255, 255)
+    }
     private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.argb(155, 255, 255, 255)
         textSize = UiMath.dp(context, 11.5f)
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
     }
     private val rect = RectF()
-        private val barView: VolumeOverlayView = VolumeOverlayView(
+    private var bgShader: LinearGradient? = null
+
+    private var cfg: PrefsConfig = PrefsConfig()
+    private val volSpring = SpringState(0.62f, 0.62f)
+    private var prevVolVal = 0.62f
+    private var wavePhase = 0f
+    private var animRunning = false
+    private var lastFrameNs = 0L
+
+    private val barView: VolumeOverlayView = VolumeOverlayView(
         context,
         object : VolumeOverlayView.InteractionListener {
             override fun onExpandRequested() {}
-            override fun onDragStart() {}
-            override fun onDragDelta(deltaNorm: Float) {
-                previewVol = (previewVol + deltaNorm).coerceIn(0f, 1f)
-                invalidate()
+            override fun onDragStart() {
+                parent?.requestDisallowInterceptTouchEvent(true)
             }
-            override fun onDragEnd() {}
+            override fun onDragDelta(deltaNorm: Float) {
+                val next = (volSpring.target + deltaNorm).coerceIn(0f, 1f)
+                volSpring.target = next
+                startPreviewAnim()
+            }
+            override fun onDragEnd() {
+                parent?.requestDisallowInterceptTouchEvent(false)
+            }
         }
     )
 
-    private var cfg: PrefsConfig = PrefsConfig()
-    private var previewVol = 0.62f
+    private val previewFrameCallback = object : Choreographer.FrameCallback {
+        override fun doFrame(frameTimeNanos: Long) {
+            if (!animRunning) return
+            val dt = if (lastFrameNs == 0L) 0.016f
+            else ((frameTimeNanos - lastFrameNs) / 1_000_000_000f).coerceIn(0.001f, 0.045f)
+            lastFrameNs = frameTimeNanos
+
+            val spec = UiMath.springSpecFor(cfg, expanding = true)
+            var busy = volSpring.step(dt, spec.volK, spec.volZ)
+            val volVel = (volSpring.value - prevVolVal) / dt.coerceAtLeast(0.001f)
+            prevVolVal = volSpring.value
+
+            barView.volumeNorm = volSpring.value
+            barView.waveVel = UiMath.lerp(barView.waveVel, volVel.coerceIn(-4f, 4f), (dt * 14f).coerceIn(0f, 1f))
+            if (abs(barView.waveVel) > 0.035f) {
+                wavePhase += dt * 11f
+                barView.wavePhase = wavePhase
+                busy = true
+            } else {
+                barView.waveVel = 0f
+            }
+
+            invalidate()
+            if (busy) {
+                Choreographer.getInstance().postFrameCallback(this)
+            } else {
+                animRunning = false
+                lastFrameNs = 0L
+            }
+        }
+    }
+
+    private fun startPreviewAnim() {
+        if (!animRunning) {
+            animRunning = true
+            lastFrameNs = 0L
+            Choreographer.getInstance().postFrameCallback(previewFrameCallback)
+        }
+    }
+
+    private fun stopPreviewAnim() {
+        animRunning = false
+        Choreographer.getInstance().removeFrameCallback(previewFrameCallback)
+    }
+
+    override fun onDetachedFromWindow() {
+        stopPreviewAnim()
+        super.onDetachedFromWindow()
+    }
+
+    override fun performClick(): Boolean {
+        super.performClick()
+        return true
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        val handled = barView.onTouchEvent(event)
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> if (handled) parent?.requestDisallowInterceptTouchEvent(true)
+            MotionEvent.ACTION_UP -> {
+                if (handled) performClick()
+                parent?.requestDisallowInterceptTouchEvent(false)
+            }
+            MotionEvent.ACTION_CANCEL -> parent?.requestDisallowInterceptTouchEvent(false)
+        }
+        return handled
+    }
 
     fun applyConfig(newCfg: PrefsConfig) {
         cfg = newCfg
-        val isDark = cfg.barThemeMode != PrefsConfig.BAR_THEME_LIGHT
+        val isDark = when (cfg.barThemeMode) {
+            PrefsConfig.BAR_THEME_DARK -> true
+            PrefsConfig.BAR_THEME_LIGHT -> false
+            else -> {
+                val night = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+                night == Configuration.UI_MODE_NIGHT_YES
+            }
+        }
         barView.isBarDark = isDark
         barView.isRightSide = true
         barView.expandVal = 1f
         barView.visVal = 1f
-        barView.volumeNorm = previewVol
+        barView.volumeNorm = volSpring.value
         barView.fillTopColor = UiMath.accentFillTopColor(cfg, isDark)
         barView.fillBottomColor = UiMath.accentFillBottomColor(cfg, isDark)
         barView.trackBaseColor = UiMath.trackBaseColor(cfg, isDark)
@@ -2627,66 +2871,82 @@ private class LivePreviewStageView(context: Context) : View(context) {
         barView.liquidWaveEnabled = cfg.liquidWaveEnabled
         barView.waveStrengthPct = cfg.waveStrengthPct
         barView.gradientFillEnabled = cfg.gradientFillEnabled
+        barView.edgeHighlight = cfg.blurEdgeHighlight
         barView.cornerRadiusPx = UiMath.dp(context, cfg.cornerRadiusDp.toFloat())
         barView.barHeightPx = UiMath.dp(context, 118f)
         barView.expandedWidthPx = UiMath.dp(context, min(cfg.expandedWidthDp, 48).toFloat())
-        barView.verticalPadPx = UiMath.dp(context, 12f)
+        barView.verticalPadPx = UiMath.dp(context, 17f)
         barView.edgeMarginPx = UiMath.dp(context, 18f)
+        barView.touchDragEnabled = true
         invalidate()
     }
 
     fun bumpPreview(delta: Float) {
-        previewVol = (previewVol + delta).coerceIn(0f, 1f)
-        barView.volumeNorm = previewVol
-        barView.waveVel = if (delta >= 0f) 2.2f else -2.2f
-        barView.wavePhase += 1.4f
-        invalidate()
+        volSpring.target = (volSpring.target + delta).coerceIn(0f, 1f)
+        barView.waveVel = if (delta >= 0f) 2.4f else -2.4f
+        startPreviewAnim()
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        setMeasuredDimension(
-            MeasureSpec.getSize(widthMeasureSpec),
-            UiMath.dp(context, 152f).roundToInt()
-        )
+        val rawW = MeasureSpec.getSize(widthMeasureSpec)
+        val w = if (rawW > 0) rawW else UiMath.dp(context, 300f).roundToInt()
+        setMeasuredDimension(w, UiMath.dp(context, 152f).roundToInt())
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (w > 0 && h > 0) {
+            bgShader = LinearGradient(
+                0f, 0f, w.toFloat(), h.toFloat(),
+                Color.rgb(20, 22, 30),
+                Color.rgb(12, 13, 18),
+                Shader.TileMode.CLAMP
+            )
+            val specW = MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY)
+            val specH = MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY)
+            barView.measure(specW, specH)
+            barView.layout(0, 0, w, h)
+        }
     }
 
     override fun onDraw(canvas: Canvas) {
         val w = width.toFloat()
         val h = height.toFloat()
         rect.set(0f, 0f, w, h)
-        bgPaint.shader = LinearGradient(
-            0f, 0f, w, h,
-            Color.rgb(20, 22, 30),
-            Color.rgb(12, 13, 18),
-            Shader.TileMode.CLAMP
-        )
+        bgPaint.shader = bgShader
         canvas.drawRoundRect(rect, UiMath.dp(context, 18f), UiMath.dp(context, 18f), bgPaint)
         bgPaint.shader = null
 
-        cardPaint.color = Color.argb(26, 255, 255, 255)
         canvas.drawCircle(w * 0.18f, h * 0.34f, UiMath.dp(context, 28f), cardPaint)
         canvas.drawCircle(w * 0.38f, h * 0.68f, UiMath.dp(context, 38f), cardPaint)
 
-        canvas.drawText("CANLI ÖNİZLEME  •  %${(previewVol * 100f).roundToInt()}", UiMath.dp(context, 16f), UiMath.dp(context, 26f), labelPaint)
+        canvas.drawText(
+            "CANLI ÖNİZLEME  •  %${(volSpring.value * 100f).roundToInt()}",
+            UiMath.dp(context, 16f),
+            UiMath.dp(context, 26f),
+            labelPaint
+        )
 
-        val specW = MeasureSpec.makeMeasureSpec(w.roundToInt(), MeasureSpec.EXACTLY)
-        val specH = MeasureSpec.makeMeasureSpec(h.roundToInt(), MeasureSpec.EXACTLY)
-        barView.measure(specW, specH)
-        barView.layout(0, 0, w.roundToInt(), h.roundToInt())
         barView.draw(canvas)
     }
 }
 
 // =========================================================================
-// 9. iOS AYARLAR TEMALI ANA EKRAN (MainActivity)
+// 9. iOS AYARLAR TEMALI ANA EKRAN (MainActivity - ANDROID 17 / ONE UI 9.0)
 // =========================================================================
 
 class MainActivity : Activity() {
 
     private lateinit var store: PrefsStore
     private var cfg: PrefsConfig = PrefsConfig()
+    private var scrollView: ScrollView? = null
     private var previewStage: LivePreviewStageView? = null
     private lateinit var rootContainer: LinearLayout
+
+    // onResume sirasinda tum UI'yi yeniden kurmadan canli guncellenen durum satiri
+    private var statusSubView: TextView? = null
+    private var statusSwitch: Switch? = null
+    private var updatingStatusUi = false
 
     // Tema paleti
     private var bgColor = Color.rgb(12, 12, 14)
@@ -2698,20 +2958,25 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Android 15-17 edge-to-edge hazirligi (DecorView kurulmadan insetsController cagrilmaz)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try { window.setDecorFitsSystemWindows(false) } catch (_: Throwable) {}
+        }
         store = PrefsStore(this)
         cfg = store.load()
-        applyAppThemePalette()
+        computeAppThemePalette()
         buildUi()
+        scheduleSystemBarAppearance()
     }
 
     override fun onResume() {
         super.onResume()
         cfg = store.load()
-        applyAppThemePalette()
-        buildUi()
+        refreshAccessibilityStatus()
+        previewStage?.applyConfig(cfg)
     }
 
-    private fun applyAppThemePalette() {
+    private fun computeAppThemePalette() {
         when (cfg.appTheme) {
             PrefsConfig.APP_THEME_AMOLED -> {
                 bgColor = Color.BLACK
@@ -2735,19 +3000,58 @@ class MainActivity : Activity() {
                 dividerColor = Color.argb(28, 255, 255, 255)
             }
         }
-        window.statusBarColor = bgColor
-        window.navigationBarColor = bgColor
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val ctrl = window.insetsController
-            if (cfg.appTheme == PrefsConfig.APP_THEME_LIGHT) {
+    }
+
+    private fun scheduleSystemBarAppearance() {
+        val decor = window?.decorView ?: return
+        decor.post { applySystemBarAppearance() }
+    }
+
+    private fun applySystemBarAppearance() {
+        try {
+            val isLight = cfg.appTheme == PrefsConfig.APP_THEME_LIGHT
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val ctrl = window.insetsController
+                val appearance = if (isLight) {
+                    WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                        WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+                } else {
+                    0
+                }
                 ctrl?.setSystemBarsAppearance(
-                    WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS,
-                    WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                    appearance,
+                    WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                        WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
                 )
-            } else {
-                ctrl?.setSystemBarsAppearance(0, WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS)
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                @Suppress("DEPRECATION")
+                var sysFlags = window.decorView.systemUiVisibility
+                @Suppress("DEPRECATION")
+                sysFlags = if (isLight) {
+                    sysFlags or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+                } else {
+                    sysFlags and View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR.inv()
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    @Suppress("DEPRECATION")
+                    sysFlags = if (isLight) {
+                        sysFlags or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+                    } else {
+                        sysFlags and View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR.inv()
+                    }
+                }
+                @Suppress("DEPRECATION")
+                window.decorView.systemUiVisibility = sysFlags
             }
-        }
+
+            // API 35+ (Android 15/16/17) uzerinde sistem cubuklari otomatik seffaf/edge-to-edge olur
+            if (Build.VERSION.SDK_INT < 35) {
+                @Suppress("DEPRECATION")
+                window.statusBarColor = bgColor
+                @Suppress("DEPRECATION")
+                window.navigationBarColor = bgColor
+            }
+        } catch (_: Throwable) {}
     }
 
     private fun updateCfg(newCfg: PrefsConfig, rebuild: Boolean = false) {
@@ -2756,22 +3060,82 @@ class MainActivity : Activity() {
         previewStage?.applyConfig(cfg)
         sendBroadcast(Intent(VolumeAccessibilityService.ACTION_RELOAD_CONFIG).setPackage(packageName))
         if (rebuild) {
-            applyAppThemePalette()
+            computeAppThemePalette()
             buildUi()
+            scheduleSystemBarAppearance()
+        }
+    }
+
+    private fun refreshAccessibilityStatus() {
+        val running = isAccessibilityEnabled()
+        statusSubView?.text = if (running) "Aktif — tuşlar yakalanıyor" else "Kapalı — açmak için dokun"
+        val sw = statusSwitch ?: return
+        updatingStatusUi = true
+        sw.isChecked = running
+        sw.trackTintList = ColorStateList.valueOf(if (running) iosBlue else Color.rgb(90, 90, 96))
+        updatingStatusUi = false
+    }
+
+    private fun openAccessibilitySettings() {
+        try {
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        } catch (_: Throwable) {
+            Toast.makeText(this, "Erişilebilirlik ayarları açılamadı", Toast.LENGTH_SHORT).show()
         }
     }
 
     private fun buildUi() {
+        val prevScrollY = scrollView?.scrollY ?: 0
+
+        val basePadH = UiMath.dp(this, 16f).roundToInt()
+        val basePadTop = UiMath.dp(this, 18f).roundToInt()
+        val basePadBot = UiMath.dp(this, 36f).roundToInt()
+
         val scroll = ScrollView(this).apply {
             setBackgroundColor(bgColor)
             isFillViewport = true
+            clipToPadding = false
         }
-        val pad = UiMath.dp(this, 16f).roundToInt()
+        scrollView = scroll
+
         rootContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-                    setPadding(pad, UiMath.dp(this@MainActivity, 18f).roundToInt(), pad, UiMath.dp(this@MainActivity, 36f).roundToInt())
+            setPadding(basePadH, basePadTop, basePadH, basePadBot)
         }
         scroll.addView(rootContainer)
+
+        // Android 15-17 / One UI 9.0 kamera deligi ve navigasyon cubugu guvenli bosluklari
+        scroll.setOnApplyWindowInsetsListener { _, insets ->
+            val insLeft: Int
+            val insTop: Int
+            val insRight: Int
+            val insBottom: Int
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val sys = insets.getInsets(
+                    WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()
+                )
+                insLeft = sys.left
+                insTop = sys.top
+                insRight = sys.right
+                insBottom = sys.bottom
+            } else {
+                @Suppress("DEPRECATION")
+                insLeft = insets.systemWindowInsetLeft
+                @Suppress("DEPRECATION")
+                insTop = insets.systemWindowInsetTop
+                @Suppress("DEPRECATION")
+                insRight = insets.systemWindowInsetRight
+                @Suppress("DEPRECATION")
+                insBottom = insets.systemWindowInsetBottom
+            }
+            rootContainer.setPadding(
+                basePadH + insLeft,
+                basePadTop + insTop,
+                basePadH + insRight,
+                basePadBot + insBottom
+            )
+            insets
+        }
 
         // Baslik
         rootContainer.addView(TextView(this).apply {
@@ -2788,11 +3152,46 @@ class MainActivity : Activity() {
         })
 
         // Servis durumu karti
-        val running = isAccessibilityEnabled()
         val statusCard = makeCard()
-        statusCard.addView(makeSwitchRow("Erişilebilirlik Servisi", if (running) "Aktif — tuşlar yakalanıyor" else "Kapalı — açmak için dokun", running) {
-            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        val running = isAccessibilityEnabled()
+        val statusRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, UiMath.dp(this@MainActivity, 4f).roundToInt(), 0, UiMath.dp(this@MainActivity, 4f).roundToInt())
+            setOnClickListener { openAccessibilitySettings() }
+        }
+        val statusTexts = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        statusTexts.addView(TextView(this).apply {
+            text = "Erişilebilirlik Servisi"
+            textSize = 15f
+            setTextColor(textPrimary)
         })
+        val subTv = TextView(this).apply {
+            text = if (running) "Aktif — tuşlar yakalanıyor" else "Kapalı — açmak için dokun"
+            textSize = 12f
+            setTextColor(textSecondary)
+        }
+        statusSubView = subTv
+        statusTexts.addView(subTv)
+
+        val swStatus = Switch(this).apply {
+            isChecked = running
+            thumbTintList = ColorStateList.valueOf(Color.WHITE)
+            trackTintList = ColorStateList.valueOf(if (running) iosBlue else Color.rgb(90, 90, 96))
+            setOnCheckedChangeListener { _, _ ->
+                if (updatingStatusUi) return@setOnCheckedChangeListener
+                refreshAccessibilityStatus()
+                openAccessibilitySettings()
+            }
+        }
+        statusSwitch = swStatus
+        statusRow.addView(statusTexts)
+        statusRow.addView(swStatus)
+        statusCard.addView(statusRow)
+
         addDivider(statusCard)
         statusCard.addView(makeSwitchRow("iOS Ses Barını Etkinleştir", "Sistem barı yerine özel fizik barı", cfg.enabled) { on ->
             updateCfg(cfg.copy(enabled = on))
@@ -2810,12 +3209,20 @@ class MainActivity : Activity() {
         }
         btnRow.addView(makeActionButton("Ses −", 1f) {
             previewStage?.bumpPreview(-0.15f)
-            sendBroadcast(Intent(VolumeAccessibilityService.ACTION_PREVIEW_TRIGGER).setPackage(packageName).putExtra(VolumeAccessibilityService.EXTRA_DIRECTION, AudioManager.ADJUST_LOWER))
+            sendBroadcast(
+                Intent(VolumeAccessibilityService.ACTION_PREVIEW_TRIGGER)
+                    .setPackage(packageName)
+                    .putExtra(VolumeAccessibilityService.EXTRA_DIRECTION, AudioManager.ADJUST_LOWER)
+            )
         })
         btnRow.addView(makeSpacer(8))
         btnRow.addView(makeActionButton("Ses +", 1f) {
             previewStage?.bumpPreview(0.15f)
-            sendBroadcast(Intent(VolumeAccessibilityService.ACTION_PREVIEW_TRIGGER).setPackage(packageName).putExtra(VolumeAccessibilityService.EXTRA_DIRECTION, AudioManager.ADJUST_RAISE))
+            sendBroadcast(
+                Intent(VolumeAccessibilityService.ACTION_PREVIEW_TRIGGER)
+                    .setPackage(packageName)
+                    .putExtra(VolumeAccessibilityService.EXTRA_DIRECTION, AudioManager.ADJUST_RAISE)
+            )
         })
         stageCard.addView(btnRow)
         rootContainer.addView(stageCard)
@@ -2827,7 +3234,10 @@ class MainActivity : Activity() {
             "Fizik Profili",
             listOf("iOS", "Seri", "Yumuşak", "Yaylı", "Sıvı", "Özel"),
             cfg.animProfile
-        ) { idx -> updateCfg(cfg.copy(animProfile = idx), rebuild = true) })
+        ) { idx ->
+            val toggleCustom = (cfg.animProfile == PrefsConfig.PROFILE_CUSTOM) != (idx == PrefsConfig.PROFILE_CUSTOM)
+            updateCfg(cfg.copy(animProfile = idx), rebuild = toggleCustom)
+        })
 
         if (cfg.animProfile == PrefsConfig.PROFILE_CUSTOM) {
             addDivider(animCard)
@@ -2955,15 +3365,30 @@ class MainActivity : Activity() {
         rootContainer.addView(sysCard)
 
         setContentView(scroll)
+        scroll.requestApplyInsets()
+        if (prevScrollY > 0) {
+            scroll.post { scroll.scrollTo(0, prevScrollY) }
+        }
+    }
+
+    private fun makeDialogBuilder(): AlertDialog.Builder {
+        val themeRes = if (cfg.appTheme == PrefsConfig.APP_THEME_LIGHT) {
+            android.R.style.Theme_DeviceDefault_Light_Dialog_Alert
+        } else {
+            android.R.style.Theme_DeviceDefault_Dialog_Alert
+        }
+        return AlertDialog.Builder(this, themeRes)
     }
 
     private fun showImportDialog() {
         val input = EditText(this).apply {
             hint = "JSON metnini buraya yapıştır"
+            setTextColor(textPrimary)
+            setHintTextColor(textSecondary)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
             minLines = 4
         }
-        AlertDialog.Builder(this)
+        makeDialogBuilder()
             .setTitle("JSON İçe Aktar")
             .setView(input)
             .setPositiveButton("Uygula") { _, _ ->
@@ -2989,9 +3414,10 @@ class MainActivity : Activity() {
         box.addView(TextView(this).apply {
             text = desc
             textSize = 14f
+            setTextColor(textPrimary)
             setPadding(0, UiMath.dp(this@MainActivity, 12f).roundToInt(), 0, 0)
         })
-        AlertDialog.Builder(this)
+        makeDialogBuilder()
             .setTitle(title)
             .setView(box)
             .setPositiveButton("Tamam", null)
@@ -2999,12 +3425,17 @@ class MainActivity : Activity() {
     }
 
     private fun isAccessibilityEnabled(): Boolean {
+        if (VolumeAccessibilityService.isRunning()) return true
         val enabled = Settings.Secure.getString(
             contentResolver,
             Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
         ) ?: return false
-        val target = ComponentName(this, VolumeAccessibilityService::class.java).flattenToString()
-        return enabled.split(':').any { it.equals(target, ignoreCase = true) }
+        val cn = ComponentName(this, VolumeAccessibilityService::class.java)
+        val fullName = cn.flattenToString()
+        val shortName = cn.flattenToShortString()
+        return enabled.split(':').any {
+            it.equals(fullName, ignoreCase = true) || it.equals(shortName, ignoreCase = true)
+        }
     }
 
     private fun makeCard(): LinearLayout = LinearLayout(this).apply {
@@ -3027,7 +3458,12 @@ class MainActivity : Activity() {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(UiMath.dp(this@MainActivity, 6f).roundToInt(), UiMath.dp(this@MainActivity, 6f).roundToInt(), 0, UiMath.dp(this@MainActivity, 6f).roundToInt())
+            setPadding(
+                UiMath.dp(this@MainActivity, 6f).roundToInt(),
+                UiMath.dp(this@MainActivity, 6f).roundToInt(),
+                0,
+                UiMath.dp(this@MainActivity, 6f).roundToInt()
+            )
         }
         row.addView(TextView(this).apply {
             text = title
@@ -3041,7 +3477,12 @@ class MainActivity : Activity() {
                 text = "ⓘ"
                 textSize = 15f
                 setTextColor(iosBlue)
-                setPadding(UiMath.dp(this@MainActivity, 8f).roundToInt(), 0, UiMath.dp(this@MainActivity, 6f).roundToInt(), 0)
+                setPadding(
+                    UiMath.dp(this@MainActivity, 8f).roundToInt(),
+                    0,
+                    UiMath.dp(this@MainActivity, 6f).roundToInt(),
+                    0
+                )
                 setOnClickListener {
                     val desc = when (infoTopic) {
                         "spring" -> "Yay eğrisi: Düşük sönümlemede bar hedefi hafifçe aşar ve yumuşakça geri oturur."
@@ -3093,7 +3534,12 @@ class MainActivity : Activity() {
         setOnClickListener { onClick() }
     }
 
-    private fun makeSwitchRow(title: String, subtitle: String, checked: Boolean, onToggle: (Boolean) -> Unit): LinearLayout {
+    private fun makeSwitchRow(
+        title: String,
+        subtitle: String,
+        checked: Boolean,
+        onToggle: (Boolean) -> Unit
+    ): LinearLayout {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -3122,12 +3568,20 @@ class MainActivity : Activity() {
                 onToggle(isChecked)
             }
         }
+        row.setOnClickListener { sw.toggle() }
         row.addView(texts)
         row.addView(sw)
         return row
     }
 
-    private fun makeSliderRow(title: String, value: Int, minVal: Int, maxVal: Int, unit: String, onChanged: (Int) -> Unit): LinearLayout {
+    private fun makeSliderRow(
+        title: String,
+        value: Int,
+        minVal: Int,
+        maxVal: Int,
+        unit: String,
+        onChanged: (Int) -> Unit
+    ): LinearLayout {
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(0, UiMath.dp(this@MainActivity, 6f).roundToInt(), 0, UiMath.dp(this@MainActivity, 2f).roundToInt())
@@ -3167,7 +3621,12 @@ class MainActivity : Activity() {
         return col
     }
 
-    private fun makeSegmentRow(title: String, options: List<String>, selected: Int, onSelect: (Int) -> Unit): LinearLayout {
+    private fun makeSegmentRow(
+        title: String,
+        options: List<String>,
+        selected: Int,
+        onSelect: (Int) -> Unit
+    ): LinearLayout {
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         col.addView(TextView(this).apply {
             text = title
@@ -3184,6 +3643,21 @@ class MainActivity : Activity() {
             val p = UiMath.dp(this@MainActivity, 3f).roundToInt()
             setPadding(p, p, p, p)
         }
+        val chips = ArrayList<TextView>(options.size)
+        var currentSelected = selected
+
+        fun styleChips() {
+            chips.forEachIndexed { idx, chip ->
+                val active = idx == currentSelected
+                chip.setTextColor(if (active) Color.WHITE else textSecondary)
+                chip.typeface = Typeface.create(Typeface.DEFAULT, if (active) Typeface.BOLD else Typeface.NORMAL)
+                chip.background = if (active) GradientDrawable().apply {
+                    setColor(iosBlue)
+                    cornerRadius = UiMath.dp(this@MainActivity, 8f)
+                } else null
+            }
+        }
+
         options.forEachIndexed { idx, label ->
             val chip = TextView(this).apply {
                 text = label
@@ -3191,19 +3665,25 @@ class MainActivity : Activity() {
                 gravity = Gravity.CENTER
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
-                val active = idx == selected
-                setTextColor(if (active) Color.WHITE else textSecondary)
-                typeface = Typeface.create(Typeface.DEFAULT, if (active) Typeface.BOLD else Typeface.NORMAL)
-                setPadding(UiMath.dp(this@MainActivity, 4f).roundToInt(), UiMath.dp(this@MainActivity, 7f).roundToInt(), UiMath.dp(this@MainActivity, 4f).roundToInt(), UiMath.dp(this@MainActivity, 7f).roundToInt())
-                background = if (active) GradientDrawable().apply {
-                    setColor(iosBlue)
-                    cornerRadius = UiMath.dp(this@MainActivity, 8f)
-                } else null
+                setPadding(
+                    UiMath.dp(this@MainActivity, 4f).roundToInt(),
+                    UiMath.dp(this@MainActivity, 7f).roundToInt(),
+                    UiMath.dp(this@MainActivity, 4f).roundToInt(),
+                    UiMath.dp(this@MainActivity, 7f).roundToInt()
+                )
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-                setOnClickListener { onSelect(idx) }
+                setOnClickListener {
+                    if (currentSelected != idx) {
+                        currentSelected = idx
+                        styleChips()
+                    }
+                    onSelect(idx)
+                }
             }
+            chips.add(chip)
             bar.addView(chip)
         }
+        styleChips()
         col.addView(bar)
         return col
     }
