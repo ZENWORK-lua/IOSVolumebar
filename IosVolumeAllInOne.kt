@@ -1746,6 +1746,16 @@ class VolumeAccessibilityService : AccessibilityService() {
     private var hapticsFiredOnOpen = false
 
     private val handler = Handler(Looper.getMainLooper())
+        private var heldKeyCode: Int = 0
+    private var heldDirection: Int = 0
+    private val keyRepeatRunnable = object : Runnable {
+        override fun run() {
+            if (!initialized || heldDirection == 0 || !cfg.enabled) return
+            handleVolumeKey(heldDirection, isRepeat = true)
+            handler.postDelayed(this, 75L) // Hızı buradan ayarlayabilirsin (60-90ms ideal)
+        }
+    }
+    
     private val collapseRunnable = Runnable { enterCollapsedPill() }
     private val dismissRunnable = Runnable { beginDismiss() }
     private val circleShowRunnable = Runnable {
@@ -1901,7 +1911,7 @@ class VolumeAccessibilityService : AccessibilityService() {
         updateWindowLayouts()
     }
 
-    override fun onKeyEvent(event: KeyEvent): Boolean {
+        override fun onKeyEvent(event: KeyEvent): Boolean {
         if (!initialized || !cfg.enabled) return false
         if (event.keyCode != KeyEvent.KEYCODE_VOLUME_UP &&
             event.keyCode != KeyEvent.KEYCODE_VOLUME_DOWN
@@ -1916,14 +1926,27 @@ class VolumeAccessibilityService : AccessibilityService() {
         ) {
             return false
         }
+
         if (event.action == KeyEvent.ACTION_DOWN) {
-            val dir = if (event.keyCode == KeyEvent.KEYCODE_VOLUME_UP) {
-                AudioManager.ADJUST_RAISE
-            } else {
-                AudioManager.ADJUST_LOWER
+            // Sistemin duzensiz tekrar sinyallerini yut, kendi dongumuzu calistir
+            if (event.repeatCount == 0) {
+                val dir = if (event.keyCode == KeyEvent.KEYCODE_VOLUME_UP) {
+                    AudioManager.ADJUST_RAISE
+                } else {
+                    AudioManager.ADJUST_LOWER
+                }
+                heldKeyCode = event.keyCode
+                heldDirection = dir
+                handleVolumeKey(dir, isRepeat = false)
+                handler.removeCallbacks(keyRepeatRunnable)
+                handler.postDelayed(keyRepeatRunnable, 300L) // Basili tutma esigi
             }
-            handleVolumeKey(dir, isRepeat = event.repeatCount > 0)
         } else if (event.action == KeyEvent.ACTION_UP) {
+            if (event.keyCode == heldKeyCode) {
+                heldKeyCode = 0
+                heldDirection = 0
+                handler.removeCallbacks(keyRepeatRunnable)
+            }
             if (event.keyCode == KeyEvent.KEYCODE_VOLUME_UP) {
                 handler.removeCallbacks(dropUpReleaseRunnable)
                 handler.postDelayed(dropUpReleaseRunnable, 40L)
@@ -1933,7 +1956,8 @@ class VolumeAccessibilityService : AccessibilityService() {
             }
         }
         return true
-    }
+        }
+        
 
     private fun safeRingerMode(): Int = try {
         audioManager.ringerMode
@@ -2138,7 +2162,10 @@ class VolumeAccessibilityService : AccessibilityService() {
     }
 
     private fun forceHideImmediate() {
-        handler.removeCallbacks(collapseRunnable)
+        handler.removeCallbacks(collapseRunnable)         heldKeyCode = 0
+        heldDirection = 0
+        handler.removeCallbacks(keyRepeatRunnable)
+        
         handler.removeCallbacks(dismissRunnable)
         handler.removeCallbacks(circleShowRunnable)
         handler.removeCallbacks(dropUpReleaseRunnable)
@@ -2547,13 +2574,38 @@ class VolumeAccessibilityService : AccessibilityService() {
         updateWindowLayouts()
     }
 
-    @Suppress("RtlHardcoded")
+        @Suppress("RtlHardcoded")
     private fun updateWindowLayouts() {
         val h = UiMath.getRealScreenHeightPx(this)
         val isRight = cfg.side == PrefsConfig.SIDE_RIGHT
         // Donanim ses tuslarina fiziksel hiza icin LEFT/RIGHT kullanilir
         val horizGravity = if (isRight) Gravity.RIGHT else Gravity.LEFT
-        val topY = (h * (cfg.barTopPercent / 100f)).roundToInt()
+
+        // Guvenli dikey sinirlar (durum cubugu/cutout ve alt navigasyon cubugu payi)
+        var safeTop = UiMath.dp(this, 24f).roundToInt()
+        var safeBottomPad = UiMath.dp(this, 24f).roundToInt()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                val ins = wm.currentWindowMetrics.windowInsets.getInsetsIgnoringVisibility(
+                    android.view.WindowInsets.Type.systemBars() or
+                        android.view.WindowInsets.Type.displayCutout()
+                )
+                safeTop = max(safeTop, ins.top + UiMath.dp(this, 8f).roundToInt())
+                safeBottomPad = max(safeBottomPad, ins.bottom + UiMath.dp(this, 8f).roundToInt())
+            } catch (_: Throwable) {}
+        }
+
+        val barPadY = UiMath.dp(this, 14f).roundToInt()
+        val barH = UiMath.dp(this, cfg.barHeightDp.toFloat()).roundToInt()
+        val cSize = UiMath.dp(this, cfg.circleSizeDp.toFloat()).roundToInt()
+        val cGap = UiMath.dp(this, cfg.circleGapDp.toFloat()).roundToInt()
+        val cWin = cSize + UiMath.dp(this, 18f).roundToInt()
+
+        // Kopru dairesi aciksa onun boyunu da toplam yukseklige dahil et ki alttan tasmasin
+        val totalVisualH = barH + if (cfg.circleEnabled) (cGap + cSize) else 0
+        val desiredTopY = (h * (cfg.barTopPercent / 100f)).roundToInt()
+        val maxTopY = (h - safeBottomPad - totalVisualH).coerceAtLeast(safeTop)
+        val topY = desiredTopY.coerceIn(safeTop, maxTopY)
 
         dropLp?.let { lp ->
             lp.gravity = Gravity.TOP or horizGravity
@@ -2567,8 +2619,7 @@ class VolumeAccessibilityService : AccessibilityService() {
             }
         }
 
-        val barPadY = UiMath.dp(this, 14f).roundToInt()
-        val barWinH = UiMath.dp(this, cfg.barHeightDp.toFloat()).roundToInt() + barPadY * 2
+        val barWinH = barH + barPadY * 2
         val barWinW = UiMath.dp(this, (cfg.expandedWidthDp + cfg.edgeMarginDp + 28).toFloat()).roundToInt()
 
         barLp?.let { lp ->
@@ -2592,6 +2643,24 @@ class VolumeAccessibilityService : AccessibilityService() {
                 }
             }
         }
+
+        val barCenterXOffset = UiMath.dp(this, cfg.edgeMarginDp + cfg.expandedWidthDp * 0.5f).roundToInt()
+
+        circleLp?.let { lp ->
+            lp.gravity = Gravity.TOP or horizGravity
+            lp.width = cWin
+            lp.height = cWin
+            lp.x = (barCenterXOffset - cWin / 2).coerceAtLeast(0)
+            lp.y = (topY + barH + cGap - UiMath.dp(this, 9f).roundToInt())
+                .coerceIn(0, (h - cWin).coerceAtLeast(0))
+            applyCutoutMode(lp)
+            circleView?.let { v ->
+                if (v.windowToken != null) {
+                    try { wm.updateViewLayout(v, lp) } catch (_: Throwable) {}
+                }
+            }
+        }
+    }
 
         val cSize = UiMath.dp(this, cfg.circleSizeDp.toFloat()).roundToInt()
         val cGap = UiMath.dp(this, cfg.circleGapDp.toFloat()).roundToInt()
