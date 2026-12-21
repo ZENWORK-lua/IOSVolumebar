@@ -2591,16 +2591,18 @@ private class LivePreviewStageView(context: Context) : View(context) {
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
     }
     private val rect = RectF()
-    private val barView = VolumeOverlayView(context, object : VolumeOverlayView.InteractionListener {
-        override fun onExpandRequested() {}
-        override fun onDragStart() {}
-        override fun onDragDelta(deltaNorm: Float) {
-            previewVol = (previewVol + deltaNorm).coerceIn(0f, 1f)
-            barView.volumeNorm = previewVol
-            invalidate()
+        private val barView: VolumeOverlayView = VolumeOverlayView(
+        context,
+        object : VolumeOverlayView.InteractionListener {
+            override fun onExpandRequested() {}
+            override fun onDragStart() {}
+            override fun onDragDelta(deltaNorm: Float) {
+                previewVol = (previewVol + deltaNorm).coerceIn(0f, 1f)
+                invalidate()
+            }
+            override fun onDragEnd() {}
         }
-        override fun onDragEnd() {}
-    })
+    )
 
     private var cfg: PrefsConfig = PrefsConfig()
     private var previewVol = 0.62f
