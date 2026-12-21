@@ -1496,7 +1496,7 @@ class VolumeAccessibilityService : AccessibilityService(),
                 }
                 return true
             }
-            KeyEvent.ACTION_UP, KeyEvent.ACTION_CANCEL -> {
+            KeyEvent.ACTION_UP → {
                 handler.removeCallbacks(repeatRunnable)
                 repeatDir = 0
                 if (dir > 0) dropUpSpring.target = 0f else dropDownSpring.target = 0f
