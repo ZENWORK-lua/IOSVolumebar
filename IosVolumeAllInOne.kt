@@ -2162,7 +2162,8 @@ class VolumeAccessibilityService : AccessibilityService() {
     }
 
     private fun forceHideImmediate() {
-        handler.removeCallbacks(collapseRunnable)         heldKeyCode = 0
+        handler.removeCallbacks(collapseRunnable)  
+        heldKeyCode = 0
         heldDirection = 0
         handler.removeCallbacks(keyRepeatRunnable)
         
