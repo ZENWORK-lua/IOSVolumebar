@@ -35,7 +35,14 @@ jobs:
           mkdir -p app/src/main/java/com/iosvolume/control
           mkdir -p app/src/main/res/xml
           mkdir -p app/src/main/res/values
-          cp IosVolumeAllInOne.kt app/src/main/java/com/iosvolume/control/IosVolumeAllInOne.kt
+          if [ -f "IosVolumeAllInOne.kt" ]; then
+            cp IosVolumeAllInOne.kt app/src/main/java/com/iosvolume/control/IosVolumeAllInOne.kt
+          elif [ -f "IOSVolumeAllInOne.kt" ]; then
+            cp IOSVolumeAllInOne.kt app/src/main/java/com/iosvolume/control/IosVolumeAllInOne.kt
+          else
+            echo "HATA: .kt dosyası bulunamadı!"
+            exit 1
+          fi
 
           cat <<'EOF' > settings.gradle.kts
           pluginManagement {
