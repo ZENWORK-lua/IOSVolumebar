@@ -1,6 +1,5 @@
-      - name: Android SDK 35 kur
-        uses: android-actions/setup-android@v3
-        
+name: Build iOS Volume APK
+
 on:
   push:
     branches: [main, master]
@@ -18,9 +17,6 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-
-      - name: Android SDK 35 kur
-        uses: android-actions/setup-android@v3
 
       - name: SDK paketlerini doğrula
         run: |
