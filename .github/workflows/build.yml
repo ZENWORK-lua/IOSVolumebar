@@ -20,7 +20,9 @@ jobs:
 
       - name: SDK paketlerini doğrula
         run: |
-          yes | sdkmanager "platforms;android-35" "build-tools;35.0.0" > /dev/null
+          SDK_MGR="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDK_MGR" --licenses > /dev/null || true
+          yes | "$SDK_MGR" "platforms;android-35" "build-tools;35.0.0" > /dev/null
 
       - name: Gradle 8.9 kur
         uses: gradle/actions/setup-gradle@v4
