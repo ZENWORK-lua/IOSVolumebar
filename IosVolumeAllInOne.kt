@@ -2769,7 +2769,7 @@ class MainActivity : Activity() {
         val pad = UiMath.dp(this, 16f).roundToInt()
         rootContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(pad, UiMath.dp(this, 18f).roundToInt(), pad, UiMath.dp(this, 36f).roundToInt())
+                    setPadding(pad, UiMath.dp(this@MainActivity, 18f).roundToInt(), pad, UiMath.dp(this@MainActivity, 36f).roundToInt())
         }
         scroll.addView(rootContainer)
 
