@@ -1,5 +1,6 @@
 package com.iosvolume.control
 
+import kotlin.math.roundToLong
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.Activity
@@ -3197,7 +3198,7 @@ class MainActivity : Activity() {
         // İçerik alanı
         val contentScroll = ScrollView(this).apply {
             isVerticalScrollBarEnabled = false
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.MATCH_PARENT, 0, 1f)
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
         }
         contentHost = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -3261,7 +3262,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(14f), dp(14f), dp(14f), dp(14f))
             background = cardBg()
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
                 bottomMargin = dp(12f)
             }
         }
