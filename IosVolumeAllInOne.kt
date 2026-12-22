@@ -3339,14 +3339,14 @@ class VolumeAccessibilityService : AccessibilityService() {
     // Kademeli ses tuşu tekrar zamanlayıcısı (otomatik silah hissini tamamen bitirir!)
     private var heldKeyDir = 0
     private var holdStartedMs = 0L
-    private val heldWatchdogRunnable = Runnable {
+    private val heldWatchdogRunnable: Runnable = Runnable {
         if (heldKeyDir != 0) {
             heldKeyDir = 0
             mainHandler.removeCallbacks(keyRepeatRunnable)
             visualView?.onVolumeKeyReleased()
         }
     }
-    private val keyRepeatRunnable = object : Runnable {
+    private val keyRepeatRunnable: Runnable = object : Runnable {
         override fun run() {
             if (heldKeyDir == 0 || !::audioManager.isInitialized) return
             val elapsed = SystemClock.uptimeMillis() - holdStartedMs
