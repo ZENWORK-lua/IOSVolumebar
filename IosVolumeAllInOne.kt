@@ -5,6 +5,7 @@ import android.accessibilityservice.AccessibilityServiceInfo
 import android.animation.ValueAnimator
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.NotificationManager
 import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -13,6 +14,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.res.ColorStateList
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapShader
 import android.graphics.Camera
@@ -30,6 +32,7 @@ import android.graphics.Shader
 import android.graphics.SweepGradient
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.media.audiofx.AudioEffect
@@ -72,6 +75,7 @@ import java.io.PrintWriter
 import java.io.StringWriter
 import java.text.SimpleDateFormat
 import java.util.ArrayDeque
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import java.util.Random
@@ -256,7 +260,7 @@ object DiagnosticEngine {
 }
 
 // ============================================================================
-// 2. RENK YARDIMCILARI, ENUM'LAR, HAZIR PAKETLER VE ÇAKIŞMASIZ PREFS v3
+// 2. RENK, GECE MODU, ENUM'LAR, HAZIR PAKETLER VE PREFS v4
 // ============================================================================
 
 object ColorHelper {
@@ -296,14 +300,33 @@ object ColorHelper {
     fun toHexRgb(color: Int): String = String.format(Locale.US, "#%06X", 0xFFFFFF and color)
 }
 
+object NightModeHelper {
+    fun isNightActive(cfg: PrefsConfig): Boolean {
+        if (!cfg.nightModeEnabled) return false
+        val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+        val start = cfg.nightStartHour.coerceIn(0, 23)
+        val end = cfg.nightEndHour.coerceIn(0, 23)
+        if (start == end) return true
+        return if (start < end) {
+            hour in start until end
+        } else {
+            hour >= start || hour < end
+        }
+    }
+
+    fun resolveDimFactor(cfg: PrefsConfig): Float =
+        if (isNightActive(cfg)) cfg.nightDimFactor.coerceIn(0.35f, 0.90f) else 1f
+}
+
 enum class OverlaySide(val label: String) {
     LEFT("Sol Kenar"),
     RIGHT("Sağ Kenar")
 }
 
-// Giriş temaları SADECE ilk belirme hissini değiştirir; bekleme ve ince şerit kuralı kilitlidir.
+// Giriş temaları SADECE ilk belirme hissini değiştirir; bekleme kuralı kilitlidir.
 enum class EntryStyle(val label: String, val desc: String) {
     EDGE_BULGE("Kenardan Kabarma", "Siyah dalga itmesiyle belirir"),
+    LIQUID_MERGE("Sıvı Damla Birleşmesi", "Siyah damla kopar, bar içinden akar"),
     SPRING_POP("Yaylı Açılma", "Hafif büyüme esnemesiyle oturur"),
     CENTER_EXPAND("Merkezden Büyüme", "Ortadan iki yana açılır"),
     SMOOTH_SLIDE("Sade Kayma", "Yumuşakça kenardan kayar")
@@ -311,6 +334,7 @@ enum class EntryStyle(val label: String, val desc: String) {
 
 enum class ExitStyle(val label: String, val desc: String) {
     PINCH_SLIDE_DARKEN("Uç Daralma", "Daralıp karararak kenara çekilir"),
+    BLADE_RETRACT("İnce Çizgiye Çekilme", "Jilet gibi incelip kenara süzülür"),
     SLIM_MELT("İncele + Sön", "İnce şeride dönüşüp kaybolur"),
     CENTER_RETRACT("Merkeze Toplanma", "Küçülerek kenara saklanır"),
     FAST_FADE("Hızlı Kapanış", "Kısa ve net sönüm")
@@ -331,15 +355,15 @@ enum class SpringPreset(
 
 // Hazır görünüm paketleri (İkon mod renklerine ve kilitli bekleme süresine ASLA dokunmaz!)
 enum class VisualThemePreset(val label: String, val desc: String) {
-    IOS_GLASS("iOS Cam", "Dengeli koyu buzlu cam ve beyaz dolgu"),
+    IOS_GLASS("iOS Cam", "Dengeli koyu cam ve beyaz dolgu"),
     DARK_MATTE("Koyu Mat", "Sade, az parlama, yüksek okunurluk"),
-    CRYSTAL_LIGHT("Kristal Açık", "Açık buzlu gövde ve koyu dolgu"),
-    PERFORMANCE("Pil Dostu", "Ağır cam efektleri kapalı, en akıcı mod")
+    CRYSTAL_LIGHT("Kristal Açık", "Açık gövde ve koyu dolgu"),
+    PERFORMANCE("Pil Dostu", "Ağır katmanlar kapalı, en akıcı mod")
 }
 
 enum class RenderMode(val label: String, val desc: String) {
-    HIGH_QUALITY_GLASS("Zengin Cam", "Buzlanma, ince ışık yansıması ve kenar parlama açık"),
-    LIGHT_FAST("Hafif / Hızlı", "En düşük pil/işlemci tüketimi, düz temiz tasarım")
+    HIGH_QUALITY_GLASS("Zengin Cam", "Yansıma, mikro doku ve kenar ışığı açık"),
+    LIGHT_FAST("Hafif / Hızlı", "En düşük pil tüketimi, sade temiz görünüm")
 }
 
 enum class OverlayPhase {
@@ -360,44 +384,55 @@ data class PrefsConfig(
     val capsuleHeightDp: Float = 176f,
     val slimWidthDp: Float = 13f,
     val slimHeightDp: Float = 204f,
+    val landscapeWidthDp: Float = 188f,
+    val landscapeHeightDp: Float = 11f,
     val cornerRadiusRatio: Float = 0.50f,
     // Kilitli süre kuralı
     val capsuleIdleTimeoutMs: Long = 1900L,
     val slimIdleTimeoutMs: Long = 2600L,
-    // Animasyon & Fizik (birbiriyle çakışmayan dengeli varsayılanlar!)
+    // Animasyon & Fizik (8214 alanları korundu)
     val entryStyle: EntryStyle = EntryStyle.EDGE_BULGE,
     val exitStyle: ExitStyle = ExitStyle.PINCH_SLIDE_DARKEN,
     val springPreset: SpringPreset = SpringPreset.BALANCED,
-    val stretchEnabled: Boolean = true,               // 8214 korunan alan
+    val stretchEnabled: Boolean = true,
     val stretchIntensity: Float = 0.92f,
     val directionalStretchSensitivity: Float = 1.15f,
     val springStiffness: Float = 370f,
     val springDamping: Float = 27f,
     val animationSpeedMultiplier: Float = 1.0f,
     // Siyah çerçeve damla efekti (rengi tema ile ASLA değişmez)
-    val dropsEnabled: Boolean = true,                 // 8214 korunan alan
-    val dropExtensionDp: Float = 14f,                 // 8214 korunan alan
-    val dropContourEnabled: Boolean = false,          // İsteğe bağlı, varsayılan kapalı
+    val dropsEnabled: Boolean = true,
+    val dropExtensionDp: Float = 14f,
+    val dropContourEnabled: Boolean = false,
     val dropPushForceDp: Float = 11f,
     val dropYOffsetRatio: Float = 0.42f,
-    // 3B Eğim (varsayılan kapalı ki lastik esneme ile görsel çakışma yapmasın)
+    // 3B Eğim (varsayılan kapalı)
     val perspectiveEnabled: Boolean = false,
     val perspectiveAngleDeg: Float = 10f,
     val perspectiveIntensity: Float = 0.65f,
-    // Renkler (gövde koyu cam, dolgu parlak beyaz -> maksimum okunurluk)
+    // Akıllı dokunuş ve kapanış davranışları
+    val magneticSnapEnabled: Boolean = true,
+    val singleTapIconCycleMode: Boolean = true,
+    val outsideTouchDismissEnabled: Boolean = true,
+    // Renkler
     val barBodyColor: Int = Color.rgb(24, 28, 36),
-    val barBodyAlpha: Float = 0.78f,
+    val barBodyAlpha: Float = 0.80f,
     val fillColor: Int = Color.rgb(255, 255, 255),
     val fillAlpha: Float = 0.94f,
-    // Cam makyajı (abartısız, çamurlaşmayan değerler)
-    val blurRadiusDp: Float = 16f,                    // 8214 korunan alan
-    val blurEdgeHighlight: Float = 0.46f,             // 8214 korunan alan
+    // Mevcut cam illüzyon katmanları (8214 korunan alanlar)
+    val blurRadiusDp: Float = 16f,
+    val blurEdgeHighlight: Float = 0.46f,
     val glassFrostedIntensity: Float = 0.36f,
     val glassGrainIntensity: Float = 0.05f,
     val glassSheenEnabled: Boolean = true,
     val autoContrastGuard: Boolean = true,
     val thresholdFeedbackEnabled: Boolean = true,
-    val windowBlurEnabled: Boolean = true,
+    val windowBlurEnabled: Boolean = false,
+    // İsteğe bağlı Gece Modu kısma
+    val nightModeEnabled: Boolean = false,
+    val nightStartHour: Int = 23,
+    val nightEndHour: Int = 7,
+    val nightDimFactor: Float = 0.62f,
     // Tema-kilitli bağımsız mod ikon renkleri
     val iconNormalColor: Int = DEFAULT_ICON_NORMAL,
     val iconVibrateColor: Int = DEFAULT_ICON_VIBRATE,
@@ -405,6 +440,12 @@ data class PrefsConfig(
     // Ses ve dokunsal tepki
     val hapticTickEnabled: Boolean = true,
     val smoothVisualTracking: Boolean = true,
+    // Bluetooth / Kablolu kulaklık ses hafızası (varsayılan kapalı, kullanıcı açar)
+    val btVolumeMemoryEnabled: Boolean = false,
+    val headsetSafeVolumeRatio: Float = 0.45f,
+    // Uygulama bazlı ses tuşu geçişi (Instagram Reels sessizden çıkma vb.)
+    val appPassThroughEnabled: Boolean = true,
+    val passThroughPackages: List<String> = DEFAULT_PASSTHROUGH_PACKAGES,
     // İsteğe bağlı EQ (Error: -3 önlemek için varsayılan kapalı!)
     val eqEnabled: Boolean = false,
     val eqBandLevels: List<Float> = listOf(0f, 0f, 0f, 0f, 0f),
@@ -423,11 +464,9 @@ data class PrefsConfig(
         VisualThemePreset.IOS_GLASS -> copy(
             renderMode = RenderMode.HIGH_QUALITY_GLASS,
             barBodyColor = Color.rgb(24, 28, 36),
-            barBodyAlpha = 0.78f,
+            barBodyAlpha = 0.80f,
             fillColor = Color.rgb(255, 255, 255),
             fillAlpha = 0.94f,
-            windowBlurEnabled = true,
-            blurRadiusDp = 16f,
             glassFrostedIntensity = 0.36f,
             glassGrainIntensity = 0.05f,
             blurEdgeHighlight = 0.46f,
@@ -442,7 +481,6 @@ data class PrefsConfig(
             barBodyAlpha = 0.92f,
             fillColor = Color.rgb(235, 240, 248),
             fillAlpha = 0.96f,
-            windowBlurEnabled = false,
             glassFrostedIntensity = 0.08f,
             glassGrainIntensity = 0.0f,
             blurEdgeHighlight = 0.28f,
@@ -452,11 +490,9 @@ data class PrefsConfig(
         VisualThemePreset.CRYSTAL_LIGHT -> copy(
             renderMode = RenderMode.HIGH_QUALITY_GLASS,
             barBodyColor = Color.rgb(232, 238, 248),
-            barBodyAlpha = 0.78f,
+            barBodyAlpha = 0.80f,
             fillColor = Color.rgb(20, 24, 34),
             fillAlpha = 0.92f,
-            windowBlurEnabled = true,
-            blurRadiusDp = 18f,
             glassFrostedIntensity = 0.42f,
             glassGrainIntensity = 0.04f,
             blurEdgeHighlight = 0.62f,
@@ -466,10 +502,9 @@ data class PrefsConfig(
         VisualThemePreset.PERFORMANCE -> copy(
             renderMode = RenderMode.LIGHT_FAST,
             barBodyColor = Color.rgb(22, 26, 34),
-            barBodyAlpha = 0.88f,
+            barBodyAlpha = 0.90f,
             fillColor = Color.rgb(255, 255, 255),
             fillAlpha = 0.95f,
-            windowBlurEnabled = false,
             glassFrostedIntensity = 0f,
             glassGrainIntensity = 0f,
             glassSheenEnabled = false,
@@ -498,6 +533,8 @@ data class PrefsConfig(
         j.put("capsuleHeightDp", capsuleHeightDp.toDouble())
         j.put("slimWidthDp", slimWidthDp.toDouble())
         j.put("slimHeightDp", slimHeightDp.toDouble())
+        j.put("landscapeWidthDp", landscapeWidthDp.toDouble())
+        j.put("landscapeHeightDp", landscapeHeightDp.toDouble())
         j.put("cornerRadiusRatio", cornerRadiusRatio.toDouble())
         j.put("capsuleIdleTimeoutMs", capsuleIdleTimeoutMs)
         j.put("slimIdleTimeoutMs", slimIdleTimeoutMs)
@@ -518,6 +555,9 @@ data class PrefsConfig(
         j.put("perspectiveEnabled", perspectiveEnabled)
         j.put("perspectiveAngleDeg", perspectiveAngleDeg.toDouble())
         j.put("perspectiveIntensity", perspectiveIntensity.toDouble())
+        j.put("magneticSnapEnabled", magneticSnapEnabled)
+        j.put("singleTapIconCycleMode", singleTapIconCycleMode)
+        j.put("outsideTouchDismissEnabled", outsideTouchDismissEnabled)
         j.put("barBodyColor", barBodyColor)
         j.put("barBodyAlpha", barBodyAlpha.toDouble())
         j.put("fillColor", fillColor)
@@ -530,11 +570,21 @@ data class PrefsConfig(
         j.put("autoContrastGuard", autoContrastGuard)
         j.put("thresholdFeedbackEnabled", thresholdFeedbackEnabled)
         j.put("windowBlurEnabled", windowBlurEnabled)
+        j.put("nightModeEnabled", nightModeEnabled)
+        j.put("nightStartHour", nightStartHour)
+        j.put("nightEndHour", nightEndHour)
+        j.put("nightDimFactor", nightDimFactor.toDouble())
         j.put("iconNormalColor", iconNormalColor)
         j.put("iconVibrateColor", iconVibrateColor)
         j.put("iconSilentColor", iconSilentColor)
         j.put("hapticTickEnabled", hapticTickEnabled)
         j.put("smoothVisualTracking", smoothVisualTracking)
+        j.put("btVolumeMemoryEnabled", btVolumeMemoryEnabled)
+        j.put("headsetSafeVolumeRatio", headsetSafeVolumeRatio.toDouble())
+        j.put("appPassThroughEnabled", appPassThroughEnabled)
+        val pkgArr = JSONArray()
+        passThroughPackages.map { it.trim() }.filter { it.isNotEmpty() }.distinct().forEach { pkgArr.put(it) }
+        j.put("passThroughPackages", pkgArr)
         j.put("eqEnabled", eqEnabled)
         val arr = JSONArray()
         eqBandLevels.forEach { arr.put(it.coerceIn(-1f, 1f).toDouble()) }
@@ -545,10 +595,17 @@ data class PrefsConfig(
     }
 
     companion object {
-        const val CURRENT_SCHEMA_VERSION = 3
+        const val CURRENT_SCHEMA_VERSION = 4
         val DEFAULT_ICON_NORMAL: Int = Color.rgb(10, 132, 255)   // Standart Mavi
         val DEFAULT_ICON_VIBRATE: Int = Color.rgb(255, 214, 10)  // Titreşim Sarı
         val DEFAULT_ICON_SILENT: Int = Color.rgb(255, 69, 58)    // Sessiz Kırmızı
+        val DEFAULT_PASSTHROUGH_PACKAGES: List<String> = listOf(
+            "com.instagram.android",
+            "com.instagram.lite",
+            "com.zhiliaoapp.musically",
+            "com.ss.android.ugc.trill",
+            "com.twitter.android"
+        )
 
         private inline fun <reified T : Enum<T>> optEnum(j: JSONObject, key: String, fallback: T): T {
             val raw = j.optString(key, fallback.name)
@@ -575,9 +632,8 @@ data class PrefsConfig(
                 }
             }
             if (version < 3) {
-                // Eski enum isimlerini güvenli eşleştir
-                when (out.optString("springPreset")) {
-                    "FLUID" -> out.put("springPreset", SpringPreset.BALANCED.name)
+                if (out.optString("springPreset") == "FLUID") {
+                    out.put("springPreset", SpringPreset.BALANCED.name)
                 }
                 when (out.optString("entryStyle")) {
                     "LAYERED_CASCADE", "SMOOTH_FADE_SLIDE" -> out.put("entryStyle", EntryStyle.SMOOTH_SLIDE.name)
@@ -585,9 +641,11 @@ data class PrefsConfig(
                 when (out.optString("exitStyle")) {
                     "PERSPECTIVE_TILT_OUT", "FAST_FADE_SHRINK" -> out.put("exitStyle", ExitStyle.FAST_FADE.name)
                 }
-                // Durum çubuğuna yapışan eski konumları güvenli aralığa çek
                 val oldY = out.optDouble("verticalPositionRatio", 0.40)
                 if (oldY < 0.18 || oldY > 0.78) out.put("verticalPositionRatio", 0.40)
+            }
+            if (version < 4) {
+                out.put("windowBlurEnabled", false)
                 out.put("schemaVersion", CURRENT_SCHEMA_VERSION)
             }
             return out
@@ -596,6 +654,7 @@ data class PrefsConfig(
         fun fromJson(rawJson: JSONObject): PrefsConfig {
             val j = migrateJson(rawJson)
             val d = PrefsConfig()
+
             val eqList = mutableListOf<Float>()
             val eqArr = j.optJSONArray("eqBandLevels")
             if (eqArr != null && eqArr.length() > 0) {
@@ -606,6 +665,17 @@ data class PrefsConfig(
             }
             if (eqList.isEmpty()) eqList.addAll(d.eqBandLevels)
 
+            val pkgList = mutableListOf<String>()
+            val pkgArr = j.optJSONArray("passThroughPackages")
+            if (pkgArr != null) {
+                for (i in 0 until pkgArr.length()) {
+                    val pkg = pkgArr.optString(i, "").trim()
+                    if (pkg.isNotEmpty() && !pkgList.contains(pkg)) pkgList.add(pkg)
+                }
+            } else {
+                pkgList.addAll(DEFAULT_PASSTHROUGH_PACKAGES)
+            }
+
             return PrefsConfig(
                 schemaVersion = CURRENT_SCHEMA_VERSION,
                 overlaySide = optEnum(j, "overlaySide", d.overlaySide),
@@ -614,6 +684,8 @@ data class PrefsConfig(
                 capsuleHeightDp = optFloatSafe(j, "capsuleHeightDp", d.capsuleHeightDp, 128f, 232f),
                 slimWidthDp = optFloatSafe(j, "slimWidthDp", d.slimWidthDp, 8f, 22f),
                 slimHeightDp = optFloatSafe(j, "slimHeightDp", d.slimHeightDp, 144f, 260f),
+                landscapeWidthDp = optFloatSafe(j, "landscapeWidthDp", d.landscapeWidthDp, 128f, 280f),
+                landscapeHeightDp = optFloatSafe(j, "landscapeHeightDp", d.landscapeHeightDp, 8f, 18f),
                 cornerRadiusRatio = optFloatSafe(j, "cornerRadiusRatio", d.cornerRadiusRatio, 0.18f, 0.50f),
                 capsuleIdleTimeoutMs = j.optLong("capsuleIdleTimeoutMs", d.capsuleIdleTimeoutMs).coerceIn(700L, 6000L),
                 slimIdleTimeoutMs = j.optLong("slimIdleTimeoutMs", d.slimIdleTimeoutMs).coerceIn(900L, 7000L),
@@ -634,6 +706,9 @@ data class PrefsConfig(
                 perspectiveEnabled = j.optBoolean("perspectiveEnabled", d.perspectiveEnabled),
                 perspectiveAngleDeg = optFloatSafe(j, "perspectiveAngleDeg", d.perspectiveAngleDeg, 0f, 24f),
                 perspectiveIntensity = optFloatSafe(j, "perspectiveIntensity", d.perspectiveIntensity, 0f, 1.4f),
+                magneticSnapEnabled = j.optBoolean("magneticSnapEnabled", d.magneticSnapEnabled),
+                singleTapIconCycleMode = j.optBoolean("singleTapIconCycleMode", d.singleTapIconCycleMode),
+                outsideTouchDismissEnabled = j.optBoolean("outsideTouchDismissEnabled", d.outsideTouchDismissEnabled),
                 barBodyColor = ColorHelper.opaque(j.optInt("barBodyColor", d.barBodyColor)),
                 barBodyAlpha = optFloatSafe(j, "barBodyAlpha", d.barBodyAlpha, 0.16f, 1.0f),
                 fillColor = ColorHelper.opaque(j.optInt("fillColor", d.fillColor)),
@@ -646,11 +721,19 @@ data class PrefsConfig(
                 autoContrastGuard = j.optBoolean("autoContrastGuard", d.autoContrastGuard),
                 thresholdFeedbackEnabled = j.optBoolean("thresholdFeedbackEnabled", d.thresholdFeedbackEnabled),
                 windowBlurEnabled = j.optBoolean("windowBlurEnabled", d.windowBlurEnabled),
+                nightModeEnabled = j.optBoolean("nightModeEnabled", d.nightModeEnabled),
+                nightStartHour = j.optInt("nightStartHour", d.nightStartHour).coerceIn(0, 23),
+                nightEndHour = j.optInt("nightEndHour", d.nightEndHour).coerceIn(0, 23),
+                nightDimFactor = optFloatSafe(j, "nightDimFactor", d.nightDimFactor, 0.35f, 0.90f),
                 iconNormalColor = ColorHelper.opaque(j.optInt("iconNormalColor", d.iconNormalColor)),
                 iconVibrateColor = ColorHelper.opaque(j.optInt("iconVibrateColor", d.iconVibrateColor)),
                 iconSilentColor = ColorHelper.opaque(j.optInt("iconSilentColor", d.iconSilentColor)),
                 hapticTickEnabled = j.optBoolean("hapticTickEnabled", d.hapticTickEnabled),
                 smoothVisualTracking = j.optBoolean("smoothVisualTracking", d.smoothVisualTracking),
+                btVolumeMemoryEnabled = j.optBoolean("btVolumeMemoryEnabled", d.btVolumeMemoryEnabled),
+                headsetSafeVolumeRatio = optFloatSafe(j, "headsetSafeVolumeRatio", d.headsetSafeVolumeRatio, 0.10f, 1.0f),
+                appPassThroughEnabled = j.optBoolean("appPassThroughEnabled", d.appPassThroughEnabled),
+                passThroughPackages = pkgList,
                 eqEnabled = j.optBoolean("eqEnabled", d.eqEnabled),
                 eqBandLevels = eqList,
                 renderMode = optEnum(j, "renderMode", d.renderMode),
@@ -665,6 +748,8 @@ object PrefsStore {
     private const val TMP_FILE_NAME = "ios_volume_prefs_v2.json.tmp"
     private const val MIRROR_PREFS = "ios_volume_prefs_mirror"
     private const val KEY_JSON = "json_blob"
+    private const val KEY_LAST_SPEAKER_RATIO = "last_speaker_ratio"
+    private const val KEY_LAST_HEADSET_RATIO = "last_headset_ratio"
     const val ACTION_PREFS_UPDATED = "com.iosvolume.control.ACTION_PREFS_UPDATED"
 
     private val writeHandler = Handler(Looper.getMainLooper())
@@ -723,6 +808,24 @@ object PrefsStore {
         }
     }
 
+    fun saveLastSpeakerRatio(context: Context, ratio: Float) {
+        context.applicationContext.getSharedPreferences(MIRROR_PREFS, Context.MODE_PRIVATE)
+            .edit().putFloat(KEY_LAST_SPEAKER_RATIO, ratio.coerceIn(0f, 1f)).apply()
+    }
+
+    fun loadLastSpeakerRatio(context: Context, fallback: Float = 0.40f): Float =
+        context.applicationContext.getSharedPreferences(MIRROR_PREFS, Context.MODE_PRIVATE)
+            .getFloat(KEY_LAST_SPEAKER_RATIO, fallback).coerceIn(0f, 1f)
+
+    fun saveLastHeadsetRatio(context: Context, ratio: Float) {
+        context.applicationContext.getSharedPreferences(MIRROR_PREFS, Context.MODE_PRIVATE)
+            .edit().putFloat(KEY_LAST_HEADSET_RATIO, ratio.coerceIn(0f, 1f)).apply()
+    }
+
+    fun loadLastHeadsetRatio(context: Context, fallback: Float): Float =
+        context.applicationContext.getSharedPreferences(MIRROR_PREFS, Context.MODE_PRIVATE)
+            .getFloat(KEY_LAST_HEADSET_RATIO, fallback).coerceIn(0f, 1f)
+
     fun exportJson(config: PrefsConfig): String = config.toJson().toString(2)
 
     fun importJson(context: Context, raw: String): Result<PrefsConfig> = runCatching {
@@ -739,7 +842,7 @@ object PrefsStore {
 }
 
 // ============================================================================
-// 3. YAY MOTORU, HASSAS SES MATEMATİĞİ, SESSİZ EQ, BLUETOOTH & KISAYOLLAR
+// 3. YAY MOTORU, HASSAS SES MATEMATİĞİ, SESSİZ EQ, KULAKLIK & KISAYOLLAR
 // ============================================================================
 
 class SpringChannel(
@@ -816,7 +919,6 @@ object VolumeMath {
 
     fun effectiveMuteDeadzone(maxVol: Int): Float = if (maxVol >= 50) 0.005f else 0.015f
 
-    // Ölü bölgenin hemen üstünde doğrudan 1. adımdan ses açılır; 7'de takılı kalma veya 4'e kadar bekleme yok.
     fun ratioToStep(ratio: Float, maxVol: Int): Int {
         val safeMax = maxVol.coerceAtLeast(1)
         val clamped = if (ratio.isFinite()) ratio.coerceIn(0f, 1f) else 0f
@@ -859,6 +961,14 @@ object VolumeMath {
             audioManager.getStreamVolume(streamType).coerceIn(0, maxV)
         }
 
+    fun dispatchMediaKey(audioManager: AudioManager, keyCode: Int) {
+        DiagnosticEngine.safeRunUnit("MediaKey", countRecovery = false) {
+            val now = SystemClock.uptimeMillis()
+            audioManager.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0))
+            audioManager.dispatchMediaKeyEvent(KeyEvent(now, now + 8L, KeyEvent.ACTION_UP, keyCode, 0))
+        }
+    }
+
     fun resolveAssistantStream(): Int = 11
 }
 
@@ -891,7 +1001,7 @@ object HapticHelper {
     }
 }
 
-// Android 17 / One UI 9 global mix Error: -3 kısıtını çökmeden ve kullanıcıyı korkutmadan yönetir
+// Android 17 / One UI 9 global mix Error: -3 kısıtını çökmeden yönetir (parametresiz constructor!)
 class RealEqualizerController {
     private var equalizer: Equalizer? = null
     private var unsupportedOnDevice = false
@@ -906,9 +1016,8 @@ class RealEqualizerController {
             statusText = if (unsupportedOnDevice) "Bu cihazda Samsung EQ önerilir" else "Kapalı"
             return false
         }
-        if (unsupportedOnDevice && !forceAttempt) {
-            return false
-        }
+        if (unsupportedOnDevice && !forceAttempt) return false
+
         return DiagnosticEngine.safeRun("Equalizer", false, countRecovery = false) {
             if (equalizer == null) {
                 equalizer = Equalizer(0, 0)
@@ -984,12 +1093,24 @@ data class BtRouteResult(val success: Boolean, val message: String)
 class BluetoothOutputController(context: Context) {
     private val audioManager = context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
 
-    private fun isBluetoothType(type: Int): Boolean =
+    fun isBluetoothType(type: Int): Boolean =
         type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
             type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
             (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
                 (type == AudioDeviceInfo.TYPE_BLE_HEADSET || type == AudioDeviceInfo.TYPE_BLE_SPEAKER)) ||
             (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && type == AudioDeviceInfo.TYPE_BLE_BROADCAST)
+
+    fun isWiredHeadsetType(type: Int): Boolean =
+        type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+            type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && type == AudioDeviceInfo.TYPE_USB_HEADSET)
+
+    fun isAnyHeadsetConnected(): Boolean =
+        DiagnosticEngine.safeRun("Bluetooth", false, countRecovery = false) {
+            audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any {
+                isBluetoothType(it.type) || isWiredHeadsetType(it.type)
+            }
+        }
 
     fun getConnectedBtDevices(): List<AudioDeviceInfo> =
         DiagnosticEngine.safeRun("Bluetooth", emptyList(), countRecovery = false) {
@@ -1074,10 +1195,14 @@ object SystemShortcuts {
     fun openAccessibilitySettings(context: Context) {
         startSafe(context, Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
     }
+
+    fun openDndAccessSettings(context: Context) {
+        startSafe(context, Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
+    }
 }
 
 // ============================================================================
-// 4. SIFIR-TAHSİSATLI CAM, SİMSİYAH DAMLA VE YUMUŞAK İKON ÇİZİM MOTORU
+// 4. SIFIR-TAHSİSATLI CAM, SİMSİYAH DAMLA (YAN + ÜST) VE İKON ÇİZİM MOTORU
 // ============================================================================
 
 class IconAndGlassRenderer(context: Context) {
@@ -1220,7 +1345,7 @@ class IconAndGlassRenderer(context: Context) {
         }
     }
 
-    // KURAL: Damlanın rengi temadan tamamen bağımsızdır ve HER ZAMAN SİMSİYAH (#000000) çizilir!
+    // KURAL: Damla rengi temadan bağımsızdır ve HER ZAMAN SİMSİYAH (#000000) çizilir!
     fun drawBlackEdgeDroplet(
         canvas: Canvas,
         viewWidth: Float,
@@ -1256,6 +1381,52 @@ class IconAndGlassRenderer(context: Context) {
         }
     }
 
+    // LIQUID_MERGE girişinde kenardan kopup kapsülle birleşen serbest siyah damla çekirdeği
+    fun drawBlackMergeBlob(
+        canvas: Canvas,
+        cx: Float,
+        cy: Float,
+        radiusX: Float,
+        radiusY: Float,
+        alpha: Float
+    ) {
+        if (radiusX <= 0.6f || radiusY <= 0.6f || alpha <= 0.02f) return
+        waveArcRect.set(cx - radiusX, cy - radiusY, cx + radiusX, cy + radiusY)
+        dropPaint.color = Color.argb((alpha * 244f).roundToInt().coerceIn(0, 255), 0, 0, 0)
+        canvas.drawOval(waveArcRect, dropPaint)
+    }
+
+    // Yatay modda ekranın üst orta kenarından aşağı kabaran siyah damla (#000000)
+    fun drawTopBlackEdgeDroplet(
+        canvas: Canvas,
+        viewWidth: Float,
+        centerX: Float,
+        bulgeAmountPx: Float,
+        spanHalfPx: Float,
+        alpha: Float,
+        contourEnabled: Boolean
+    ) {
+        if (bulgeAmountPx <= 0.6f || alpha <= 0.01f) return
+        val leftX = (centerX - spanHalfPx).coerceAtLeast(0f)
+        val rightX = (centerX + spanHalfPx).coerceAtMost(viewWidth)
+        val midX = (leftX + rightX) * 0.5f
+
+        wavePath.reset()
+        wavePath.moveTo(leftX, 0f)
+        wavePath.cubicTo(leftX + spanHalfPx * 0.44f, 0f, midX - spanHalfPx * 0.34f, bulgeAmountPx, midX, bulgeAmountPx)
+        wavePath.cubicTo(midX + spanHalfPx * 0.34f, bulgeAmountPx, rightX - spanHalfPx * 0.44f, 0f, rightX, 0f)
+        wavePath.close()
+
+        dropPaint.color = Color.argb((alpha * 246f).roundToInt().coerceIn(0, 255), 0, 0, 0)
+        canvas.drawPath(wavePath, dropPaint)
+
+        if (contourEnabled) {
+            contourPaint.strokeWidth = 1.1f * density
+            contourPaint.color = Color.argb((alpha * 110f).roundToInt().coerceIn(0, 255), 255, 255, 255)
+            canvas.drawPath(wavePath, contourPaint)
+        }
+    }
+
     fun drawLiquidGlassBar(
         canvas: Canvas,
         rect: RectF,
@@ -1265,10 +1436,13 @@ class IconAndGlassRenderer(context: Context) {
         overallAlpha: Float,
         sheenShift01: Float,
         highQuality: Boolean,
-        drawFill: Boolean = true
+        drawFill: Boolean = true,
+        horizontal: Boolean = false,
+        dimFactor: Float = 1f
     ) {
         if (rect.width() <= 1f || rect.height() <= 1f || overallAlpha <= 0.01f) return
         val a = overallAlpha.coerceIn(0f, 1f)
+        val dim = dimFactor.coerceIn(0.35f, 1f)
         val ratio = volumeRatio.coerceIn(0f, 1f)
         val zeroMuteDim = if (cfg.thresholdFeedbackEnabled && ratio <= 0.002f) 0.84f else 1f
         val effBodyAlpha = (cfg.barBodyAlpha * a * zeroMuteDim).coerceIn(0f, 1f)
@@ -1280,18 +1454,19 @@ class IconAndGlassRenderer(context: Context) {
 
         // 1. Ana cam gövdesi
         if (highQuality) {
-            updateBodyGradient(rect, cfg.barBodyColor, effBodyAlpha)
+            val bodyBase = if (dim < 0.99f) ColorHelper.blend(Color.BLACK, cfg.barBodyColor, dim) else cfg.barBodyColor
+            updateBodyGradient(rect, bodyBase, effBodyAlpha)
             bodyPaint.shader = bodyGradient
             canvas.drawRect(rect, bodyPaint)
             if (cfg.glassFrostedIntensity > 0.02f) {
                 frostTintPaint.color = ColorHelper.withAlpha(
-                    ColorHelper.blend(cfg.barBodyColor, Color.rgb(218, 228, 245), 0.45f),
-                    (cfg.glassFrostedIntensity * 0.22f * a).coerceIn(0f, 0.28f)
+                    ColorHelper.blend(bodyBase, Color.rgb(218, 228, 245), 0.45f),
+                    (cfg.glassFrostedIntensity * 0.22f * a * dim).coerceIn(0f, 0.28f)
                 )
                 canvas.drawRect(rect, frostTintPaint)
             }
             if (cfg.glassGrainIntensity > 0.01f && grainShader != null) {
-                grainPaint.alpha = (cfg.glassGrainIntensity * 255f * a).roundToInt().coerceIn(0, 95)
+                grainPaint.alpha = (cfg.glassGrainIntensity * 255f * a * dim).roundToInt().coerceIn(0, 95)
                 canvas.drawRect(rect, grainPaint)
             }
         } else {
@@ -1300,29 +1475,34 @@ class IconAndGlassRenderer(context: Context) {
             canvas.drawRect(rect, bodyPaint)
         }
 
-        // 2. Sürekli Float ses dolgusu + ince sıvı üst çizgi
+        // 2. Sürekli Float ses dolgusu (dikey: alttan üste, yatay: soldan sağa)
         if (drawFill && ratio > 0.001f) {
-            val fillCol = if (cfg.autoContrastGuard) {
+            val rawFill = if (cfg.autoContrastGuard) {
                 ColorHelper.ensureContrastFill(cfg.barBodyColor, cfg.barBodyAlpha, cfg.fillColor)
             } else cfg.fillColor
-            val fillTop = rect.bottom - rect.height() * ratio
+            val fillCol = if (dim < 0.99f) ColorHelper.blend(Color.BLACK, rawFill, dim) else rawFill
             fillPaint.color = ColorHelper.withAlpha(fillCol, (cfg.fillAlpha * a).coerceIn(0f, 1f))
-            canvas.drawRect(rect.left, fillTop, rect.right, rect.bottom, fillPaint)
-
-            if (highQuality && ratio < 0.99f && rect.width() > 20f * density) {
-                meniscusPaint.color = Color.argb((a * 72f).roundToInt(), 255, 255, 255)
-                canvas.drawRect(rect.left, fillTop, rect.right, fillTop + 1.5f * density, meniscusPaint)
+            if (horizontal) {
+                val fillRight = rect.left + rect.width() * ratio
+                canvas.drawRect(rect.left, rect.top, fillRight, rect.bottom, fillPaint)
+            } else {
+                val fillTop = rect.bottom - rect.height() * ratio
+                canvas.drawRect(rect.left, fillTop, rect.right, rect.bottom, fillPaint)
+                if (highQuality && ratio < 0.99f && rect.width() > 20f * density) {
+                    meniscusPaint.color = Color.argb((a * 72f * dim).roundToInt(), 255, 255, 255)
+                    canvas.drawRect(rect.left, fillTop, rect.right, fillTop + 1.5f * density, meniscusPaint)
+                }
             }
         }
 
         // 3. Maksimum %100 parlama tepkisi
-        if (highQuality && drawFill && cfg.thresholdFeedbackEnabled && ratio >= 0.992f) {
+        if (highQuality && drawFill && !horizontal && cfg.thresholdFeedbackEnabled && ratio >= 0.992f) {
             if (glowGradient == null || abs(rect.top - lastGlowTop) > 1f || abs(rect.width() - lastGlowW) > 1f) {
                 lastGlowTop = rect.top
                 lastGlowW = rect.width()
                 glowGradient = RadialGradient(
                     rect.centerX(), rect.top + rect.width() * 0.25f, max(rect.width() * 1.1f, 16f),
-                    intArrayOf(Color.argb(96, 255, 255, 255), Color.argb(0, 255, 255, 255)),
+                    intArrayOf(Color.argb((96 * dim).roundToInt(), 255, 255, 255), Color.argb(0, 255, 255, 255)),
                     null, Shader.TileMode.CLAMP
                 )
                 thresholdGlowPaint.shader = glowGradient
@@ -1332,19 +1512,19 @@ class IconAndGlassRenderer(context: Context) {
         }
 
         // 4. Yumuşak cam yansıması (sheen)
-        if (highQuality && cfg.glassSheenEnabled) {
+        if (highQuality && cfg.glassSheenEnabled && !horizontal) {
             updateSheen(rect)
             shaderMatrix.reset()
             shaderMatrix.setTranslate(rect.left, rect.top + (sheenShift01 - 0.5f) * rect.height() * 0.45f)
             sheenGradient?.setLocalMatrix(shaderMatrix)
-            sheenPaint.alpha = (a * 210f).roundToInt().coerceIn(0, 255)
+            sheenPaint.alpha = (a * 210f * dim).roundToInt().coerceIn(0, 255)
             canvas.drawRect(rect, sheenPaint)
         }
 
         canvas.restoreToCount(save)
 
         // 5. İnce kenar parlaması
-        val rimStr = if (highQuality) cfg.blurEdgeHighlight else cfg.blurEdgeHighlight * 0.5f
+        val rimStr = (if (highQuality) cfg.blurEdgeHighlight else cfg.blurEdgeHighlight * 0.5f) * dim
         if (rimStr > 0.02f) {
             updateRim(rect, rimStr)
             rimPaint.strokeWidth = 1.05f * density
@@ -1427,8 +1607,7 @@ class IconAndGlassRenderer(context: Context) {
 }
 
 // ============================================================================
-// 5. YÜKSEK KONTRASTLI MODERN UI BİLEŞENLERİ (ÖZEL SWITCH, RENK ÇEMBERİ,
-//    DİKEY SES SÜTUNU — HEM MORPH MENÜDE HEM AYARLARDA ORTAK KULLANIM)
+// 5. YÜKSEK KONTRASTLI MODERN UI BİLEŞENLERİ
 // ============================================================================
 
 class ModernSwitchView(
@@ -1523,13 +1702,13 @@ class VerticalVolumePillView(
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(230, 236, 242, 252)
+        color = Color.argb(238, 240, 244, 255)
         textAlign = Paint.Align.CENTER
         textSize = 10.5f * density
         typeface = Typeface.DEFAULT_BOLD
     }
     private val pctPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(200, 196, 210, 236)
+        color = Color.argb(215, 206, 218, 242)
         textAlign = Paint.Align.CENTER
         textSize = 9.5f * density
     }
@@ -1544,7 +1723,7 @@ class VerticalVolumePillView(
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val w = View.resolveSize((58f * density).roundToInt(), widthMeasureSpec)
-        val h = View.resolveSize((160f * density).roundToInt(), heightMeasureSpec)
+        val h = View.resolveSize((150f * density).roundToInt(), heightMeasureSpec)
         setMeasuredDimension(w, h)
     }
 
@@ -1558,7 +1737,7 @@ class VerticalVolumePillView(
         trackRect.set(left, top, left + trackW, bottom)
         val rad = trackW * 0.36f
 
-        bgPaint.color = Color.argb(62, 255, 255, 255)
+        bgPaint.color = Color.argb(72, 255, 255, 255)
         canvas.drawRoundRect(trackRect, rad, rad, bgPaint)
 
         clipPath.reset()
@@ -1566,7 +1745,7 @@ class VerticalVolumePillView(
         val save = canvas.save()
         canvas.clipPath(clipPath)
         val fillTop = trackRect.bottom - trackRect.height() * ratio
-        fillPaint.color = ColorHelper.withAlpha(accentColor, 0.94f)
+        fillPaint.color = ColorHelper.withAlpha(accentColor, 0.96f)
         canvas.drawRect(trackRect.left, fillTop, trackRect.right, trackRect.bottom, fillPaint)
         canvas.restoreToCount(save)
 
@@ -1678,7 +1857,7 @@ class ColorWheelPickerView(
 
 // === PARÇA 1/2 SONU — PARÇA 2/2 BU SATIRIN HEMEN ALTINDAN DEVAM EDER ===
 // ============================================================================
-// 6. KALICI, SIKI HİTBOKSLU, SİMSİYAH DAMLALI VE MORPH ANİMASYONLU OVERLAY
+// 6. KALICI, SIKI HİTBOKSLU, SİMSİYAH DAMLALI, YATAY ŞERİTLİ & MORPH OVERLAY
 // ============================================================================
 
 class VolumeOverlayView(
@@ -1687,7 +1866,7 @@ class VolumeOverlayView(
 ) : View(context) {
 
     interface Callbacks {
-        fun onPhaseChanged(phase: OverlayPhase, baseRect: RectF, cardRect: RectF)
+        fun onPhaseChanged(phase: OverlayPhase, baseRect: RectF, cardRect: RectF, isLandscape: Boolean)
         fun onOverlayFullyHidden()
         fun onMorphCardOpened(cardRect: RectF)
         fun onMorphCardClosing()
@@ -1704,7 +1883,6 @@ class VolumeOverlayView(
     private val camera3D = Camera()
     private val matrix3D = Matrix()
 
-    // Çizim dikdörtgenleri (sıfır tahsisat)
     private val drawRect = RectF()
     private val baseBarRect = RectF()
     private val capsuleRefRect = RectF()
@@ -1715,24 +1893,28 @@ class VolumeOverlayView(
     var phase: OverlayPhase = OverlayPhase.HIDDEN
         private set
 
+    private var forceLandscapePreview = false
+
     // 120 Hz alt adımlı yay kanalları
-    private val showSpring = SpringChannel(0f, 370f, 27f)          // 0=gizli, 1=açık
-    private val slimSpring = SpringChannel(0f, 390f, 28f)          // 0=kapsül, 1=ince şerit
-    private val morphSpring = SpringChannel(0f, 340f, 26f)         // 0=kapsül, 1=kompakt menü kartı
-    private val volVisualSpring = SpringChannel(0.5f, 460f, 34f)   // sürekli Float dolgu
-    private val bulgeSpring = SpringChannel(0f, 430f, 24f)         // siyah damla kabarması
-    private val pushSpring = SpringChannel(0f, 400f, 25f)          // ters yönlü itme
-    private val stretchTopSpring = SpringChannel(0f, 320f, 18f)    // yukarı esneme (alt kenar sabit)
-    private val stretchBotSpring = SpringChannel(0f, 320f, 18f)    // aşağı esneme (üst kenar sabit)
-    private val tiltSpring = SpringChannel(0f, 310f, 22f)          // isteğe bağlı 3B eğim
-    private val exitSpring = SpringChannel(0f, 410f, 34f)          // 0..1 çıkış
-    private val sheenSpring = SpringChannel(0.5f, 180f, 18f)       // kayan ışık yansıması
+    private val showSpring = SpringChannel(0f, 370f, 27f)
+    private val slimSpring = SpringChannel(0f, 390f, 28f)
+    private val morphSpring = SpringChannel(0f, 340f, 26f)
+    private val volVisualSpring = SpringChannel(0.5f, 460f, 34f)
+    private val bulgeSpring = SpringChannel(0f, 430f, 24f)
+    private val pushSpring = SpringChannel(0f, 400f, 25f)
+    private val stretchTopSpring = SpringChannel(0f, 320f, 18f)
+    private val stretchBotSpring = SpringChannel(0f, 320f, 18f)
+    private val stretchSideSpring = SpringChannel(0f, 320f, 20f) // Yatay şerit uzama/çekme
+    private val tiltSpring = SpringChannel(0f, 310f, 22f)
+    private val exitSpring = SpringChannel(0f, 410f, 34f)
+    private val sheenSpring = SpringChannel(0.5f, 180f, 18f)
 
     private var targetVolumeRatio = 0.5f
     private var isDraggingTouch = false
     private var isVolumeKeyHeld = false
     private var dropAnchorYRatio = 0.42f
     private var lastReportedPhase: OverlayPhase = OverlayPhase.HIDDEN
+    private var lastReportedLandscape = false
     private var morphCardSignaled = false
 
     private var choreographerRunning = false
@@ -1740,9 +1922,23 @@ class VolumeOverlayView(
 
     private val idleDismissRunnable = Runnable {
         DiagnosticEngine.safeRunUnit("OverlayTimer", countRecovery = false) {
-            // KİLİTLİ KURAL: Kapsülde hiçbir tuşa basılmazsa ince şeride geçmeden doğrudan kapanır
-            if (phase == OverlayPhase.CAPSULE_IDLE || phase == OverlayPhase.SLIM_ACTIVE) {
+            if (!isDraggingTouch && !isVolumeKeyHeld &&
+                (phase == OverlayPhase.CAPSULE_IDLE || phase == OverlayPhase.SLIM_ACTIVE)
+            ) {
                 beginExit()
+            }
+        }
+    }
+
+    // Watchdog: ACTION_UP kaybolsa bile 560 ms sessizlikte kapsülü/şeridi zorla kapatma akışına sokar
+    private val keyHoldWatchdogRunnable = Runnable {
+        DiagnosticEngine.safeRunUnit("OverlayWatchdog", countRecovery = false) {
+            if (isVolumeKeyHeld) {
+                isVolumeKeyHeld = false
+                if (phase == OverlayPhase.CAPSULE_IDLE || phase == OverlayPhase.SLIM_ACTIVE || phase == OverlayPhase.ENTERING) {
+                    scheduleIdleDismiss(if (phase == OverlayPhase.SLIM_ACTIVE) cfg.slimIdleTimeoutMs else cfg.capsuleIdleTimeoutMs)
+                }
+                startLoopIfNeeded()
             }
         }
     }
@@ -1782,10 +1978,16 @@ class VolumeOverlayView(
         stretchTopSpring.damping = (damp * 0.72f).coerceAtLeast(10f)
         stretchBotSpring.stiffness = stiff * 0.88f
         stretchBotSpring.damping = (damp * 0.72f).coerceAtLeast(10f)
+        stretchSideSpring.stiffness = stiff * 0.90f
+        stretchSideSpring.damping = (damp * 0.76f).coerceAtLeast(12f)
         tiltSpring.stiffness = stiff * 0.85f
         tiltSpring.damping = (damp * 0.88f).coerceAtLeast(12f)
         dropAnchorYRatio = cfg.dropYOffsetRatio
         invalidate()
+    }
+
+    fun clearLandscapePreviewFlag() {
+        forceLandscapePreview = false
     }
 
     private fun resolveDisplaySize(): Pair<Float, Float> {
@@ -1795,12 +1997,38 @@ class VolumeOverlayView(
         return w to h
     }
 
+    fun isLandscapeActive(): Boolean {
+        if (forceLandscapePreview) return true
+        val (w, h) = resolveDisplaySize()
+        return if (w > 10f && h > 10f) {
+            w > h
+        } else {
+            resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        }
+    }
+
     fun computeStableReferenceRects(forSlim: Boolean) {
         val (viewW, viewH) = resolveDisplaySize()
         val safeTop = callbacks.getSafeTopPx()
         val safeBottom = callbacks.getSafeBottomPx()
-        val margin = 10f * density
+        val land = isLandscapeActive()
 
+        if (land) {
+            val stripW = (cfg.landscapeWidthDp * density).coerceAtMost(viewW - 48f * density)
+            val stripH = cfg.landscapeHeightDp * density
+            val cx = viewW * 0.5f
+            val top = safeTop + 10f * density
+            capsuleRefRect.set(cx - stripW * 0.5f, top, cx + stripW * 0.5f, top + stripH)
+            baseBarRect.set(capsuleRefRect)
+
+            val cardW = min(352f * density, viewW - 36f * density)
+            val cardH = min(328f * density, max(220f * density, viewH - safeTop - safeBottom - 26f * density))
+            val cardTop = (safeTop + 14f * density).coerceAtMost(viewH - safeBottom - cardH - 10f * density)
+            menuCardRect.set(cx - cardW * 0.5f, cardTop, cx + cardW * 0.5f, cardTop + cardH)
+            return
+        }
+
+        val margin = 10f * density
         val capW = cfg.capsuleWidthDp * density
         val capH = cfg.capsuleHeightDp * density
         val slimW = cfg.slimWidthDp * density
@@ -1808,7 +2036,10 @@ class VolumeOverlayView(
 
         val usableH = max(viewH - safeTop - safeBottom, capH + 40f * density)
         val centerY = (safeTop + usableH * cfg.verticalPositionRatio.coerceIn(0.18f, 0.76f))
-            .coerceIn(safeTop + max(capH, slimH) * 0.5f + 12f * density, viewH - safeBottom - max(capH, slimH) * 0.5f - 12f * density)
+            .coerceIn(
+                safeTop + max(capH, slimH) * 0.5f + 12f * density,
+                viewH - safeBottom - max(capH, slimH) * 0.5f - 12f * density
+            )
 
         val capRight = if (cfg.overlaySide == OverlaySide.RIGHT) viewW - margin else margin + capW
         val capLeft = capRight - capW
@@ -1821,7 +2052,7 @@ class VolumeOverlayView(
         baseBarRect.set(activeLeft, centerY - activeH * 0.5f, activeRight, centerY + activeH * 0.5f)
 
         val cardW = min(304f * density, viewW - 28f * density)
-        val cardH = min(448f * density, max(280f * density, viewH - safeTop - safeBottom - 26f * density))
+        val cardH = min(468f * density, max(280f * density, viewH - safeTop - safeBottom - 26f * density))
         val cardLeft = if (cfg.overlaySide == OverlaySide.RIGHT) viewW - 12f * density - cardW else 12f * density
         val cardCy = centerY.coerceIn(
             safeTop + cardH * 0.5f + 10f * density,
@@ -1831,7 +2062,7 @@ class VolumeOverlayView(
     }
 
     fun getCurrentBaseBarRect(): RectF {
-        computeStableReferenceRects(forSlim = phase == OverlayPhase.SLIM_ACTIVE)
+        computeStableReferenceRects(forSlim = phase == OverlayPhase.SLIM_ACTIVE || isLandscapeActive())
         return RectF(baseBarRect)
     }
 
@@ -1843,6 +2074,17 @@ class VolumeOverlayView(
     fun setVolumeExternal(ratio: Float, snapVisual: Boolean = false) {
         targetVolumeRatio = ratio.coerceIn(0f, 1f)
         if (snapVisual) volVisualSpring.snapTo(targetVolumeRatio)
+        startLoopIfNeeded()
+    }
+
+    fun triggerMagneticSnapPulse(atMax: Boolean) {
+        val safeMode = DiagnosticEngine.isSafeFallbackActive() || cfg.renderMode == RenderMode.LIGHT_FAST
+        if (safeMode || !cfg.stretchEnabled) return
+        if (isLandscapeActive()) {
+            stretchSideSpring.impulse(if (atMax) 8.5f else -8.5f)
+        } else {
+            if (atMax) stretchTopSpring.impulse(12f) else stretchBotSpring.impulse(12f)
+        }
         startLoopIfNeeded()
     }
 
@@ -1859,26 +2101,70 @@ class VolumeOverlayView(
         startLoopIfNeeded()
     }
 
-    fun applyDragRatio(rawRatio: Float, deltaY: Float) {
+    fun applyDragRatio(rawRatio: Float, deltaPrimary: Float) {
         val clamped = rawRatio.coerceIn(0f, 1f)
         targetVolumeRatio = clamped
         val safeMode = DiagnosticEngine.isSafeFallbackActive() || cfg.renderMode == RenderMode.LIGHT_FAST
-        if (!safeMode && cfg.stretchEnabled && abs(deltaY) > 0.35f) {
+        if (!safeMode && cfg.stretchEnabled && abs(deltaPrimary) > 0.35f) {
             val edgeBoost = if (clamped <= 0.005f || clamped >= 0.995f) 1.75f else 1.0f
-            val mag = (abs(deltaY) / max(baseBarRect.height(), 80f * density)) * 26f * edgeBoost * cfg.directionalStretchSensitivity * cfg.stretchIntensity
-            if (deltaY > 0f) {
-                stretchTopSpring.impulse(mag.coerceIn(0f, 14f))
+            if (isLandscapeActive()) {
+                val mag = (deltaPrimary / max(baseBarRect.width(), 100f * density)) * 22f * edgeBoost * cfg.stretchIntensity
+                stretchSideSpring.impulse(mag.coerceIn(-12f, 12f))
             } else {
-                stretchBotSpring.impulse(mag.coerceIn(0f, 14f))
+                val mag = (abs(deltaPrimary) / max(baseBarRect.height(), 80f * density)) * 26f * edgeBoost * cfg.directionalStretchSensitivity * cfg.stretchIntensity
+                if (deltaPrimary > 0f) {
+                    stretchTopSpring.impulse(mag.coerceIn(0f, 14f))
+                } else {
+                    stretchBotSpring.impulse(mag.coerceIn(0f, 14f))
+                }
             }
         }
-        if (!safeMode && cfg.perspectiveEnabled && abs(deltaY) > 0.5f) {
-            tiltSpring.impulse(((deltaY / 160f) * 4.5f).coerceIn(-2.0f, 2.0f))
+        if (!safeMode && !isLandscapeActive() && cfg.perspectiveEnabled && abs(deltaPrimary) > 0.5f) {
+            tiltSpring.impulse(((deltaPrimary / 160f) * 4.5f).coerceIn(-2.0f, 2.0f))
         }
         startLoopIfNeeded()
     }
 
+    private fun armKeyHoldWatchdog() {
+        mainHandler.removeCallbacks(keyHoldWatchdogRunnable)
+        mainHandler.postDelayed(keyHoldWatchdogRunnable, 560L)
+    }
+
+    fun showLandscapeStrip(ratio: Float, fromVolumeKey: Boolean, keyIsUp: Boolean = true, previewOverride: Boolean = false) {
+        mainHandler.removeCallbacks(idleDismissRunnable)
+        forceLandscapePreview = previewOverride
+        targetVolumeRatio = ratio.coerceIn(0f, 1f)
+        morphCardSignaled = false
+        exitSpring.snapTo(0f)
+        morphSpring.snapTo(0f)
+        slimSpring.snapTo(1f)
+        val wasHidden = phase == OverlayPhase.HIDDEN || phase == OverlayPhase.EXITING
+        if (wasHidden) {
+            volVisualSpring.snapTo(targetVolumeRatio)
+            if (cfg.dropsEnabled && (cfg.entryStyle == EntryStyle.EDGE_BULGE || cfg.entryStyle == EntryStyle.LIQUID_MERGE)) {
+                bulgeSpring.impulse(6.8f)
+            }
+        }
+        phase = OverlayPhase.SLIM_ACTIVE
+        if (fromVolumeKey) {
+            isVolumeKeyHeld = true
+            armKeyHoldWatchdog()
+            triggerDirectionalStretch(up = keyIsUp, atEdge = (ratio <= 0.005f || ratio >= 0.995f))
+        } else {
+            isVolumeKeyHeld = false
+            mainHandler.removeCallbacks(keyHoldWatchdogRunnable)
+        }
+        notifyPhaseIfNeeded(forceNotify = true)
+        scheduleIdleDismiss(cfg.slimIdleTimeoutMs)
+        startLoopIfNeeded()
+    }
+
     fun showCapsuleFromIdle(ratio: Float, fromVolumeKey: Boolean, keyIsUp: Boolean = true) {
+        if (isLandscapeActive()) {
+            showLandscapeStrip(ratio, fromVolumeKey = fromVolumeKey, keyIsUp = keyIsUp, previewOverride = false)
+            return
+        }
+        forceLandscapePreview = false
         mainHandler.removeCallbacks(idleDismissRunnable)
         targetVolumeRatio = ratio.coerceIn(0f, 1f)
         morphCardSignaled = false
@@ -1899,7 +2185,7 @@ class VolumeOverlayView(
             morphSpring.snapTo(0f)
             volVisualSpring.snapTo(targetVolumeRatio)
             if (cfg.entryStyle == EntryStyle.SPRING_POP) showSpring.impulse(6.8f)
-            if (cfg.entryStyle == EntryStyle.EDGE_BULGE && cfg.dropsEnabled) {
+            if ((cfg.entryStyle == EntryStyle.EDGE_BULGE || cfg.entryStyle == EntryStyle.LIQUID_MERGE) && cfg.dropsEnabled) {
                 bulgeSpring.impulse(7.4f)
                 pushSpring.impulse(5.5f)
             }
@@ -1912,7 +2198,11 @@ class VolumeOverlayView(
 
         if (fromVolumeKey) {
             isVolumeKeyHeld = true
+            armKeyHoldWatchdog()
             triggerDirectionalStretch(up = keyIsUp, atEdge = (ratio <= 0.005f || ratio >= 0.995f))
+        } else {
+            isVolumeKeyHeld = false
+            mainHandler.removeCallbacks(keyHoldWatchdogRunnable)
         }
         notifyPhaseIfNeeded()
         scheduleIdleDismiss(cfg.capsuleIdleTimeoutMs)
@@ -1920,6 +2210,11 @@ class VolumeOverlayView(
     }
 
     fun showSlimDirectly(ratio: Float, fromVolumeKey: Boolean, keyIsUp: Boolean = true) {
+        if (isLandscapeActive()) {
+            showLandscapeStrip(ratio, fromVolumeKey = fromVolumeKey, keyIsUp = keyIsUp, previewOverride = false)
+            return
+        }
+        forceLandscapePreview = false
         mainHandler.removeCallbacks(idleDismissRunnable)
         targetVolumeRatio = ratio.coerceIn(0f, 1f)
         exitSpring.snapTo(0f)
@@ -1938,7 +2233,11 @@ class VolumeOverlayView(
         phase = OverlayPhase.SLIM_ACTIVE
         if (fromVolumeKey) {
             isVolumeKeyHeld = true
+            armKeyHoldWatchdog()
             triggerDirectionalStretch(up = keyIsUp, atEdge = (ratio <= 0.005f || ratio >= 0.995f))
+        } else {
+            isVolumeKeyHeld = false
+            mainHandler.removeCallbacks(keyHoldWatchdogRunnable)
         }
         notifyPhaseIfNeeded()
         scheduleIdleDismiss(cfg.slimIdleTimeoutMs)
@@ -1947,6 +2246,7 @@ class VolumeOverlayView(
 
     fun morphToExpandedMenu() {
         mainHandler.removeCallbacks(idleDismissRunnable)
+        mainHandler.removeCallbacks(keyHoldWatchdogRunnable)
         isDraggingTouch = false
         isVolumeKeyHeld = false
         morphCardSignaled = false
@@ -1956,7 +2256,7 @@ class VolumeOverlayView(
         computeStableReferenceRects(forSlim = false)
         phase = OverlayPhase.EXPANDED_MENU
         morphSpring.impulse(3.2f)
-        notifyPhaseIfNeeded()
+        notifyPhaseIfNeeded(forceNotify = true)
         startLoopIfNeeded()
     }
 
@@ -1964,11 +2264,11 @@ class VolumeOverlayView(
         if (phase != OverlayPhase.EXPANDED_MENU) return
         callbacks.onMorphCardClosing()
         morphCardSignaled = false
-        if (andExit) {
+        if (andExit || isLandscapeActive()) {
             beginExit()
         } else {
             phase = OverlayPhase.CAPSULE_IDLE
-            notifyPhaseIfNeeded()
+            notifyPhaseIfNeeded(forceNotify = true)
             scheduleIdleDismiss(cfg.capsuleIdleTimeoutMs)
             startLoopIfNeeded()
         }
@@ -1977,20 +2277,34 @@ class VolumeOverlayView(
     fun pulseVolumeKeyStep(ratio: Float, isUp: Boolean) {
         targetVolumeRatio = ratio.coerceIn(0f, 1f)
         isVolumeKeyHeld = true
+        armKeyHoldWatchdog()
         triggerDirectionalStretch(up = isUp, atEdge = (ratio <= 0.005f || ratio >= 0.995f))
         startLoopIfNeeded()
     }
 
     fun onVolumeKeyReleased() {
+        mainHandler.removeCallbacks(keyHoldWatchdogRunnable)
         isVolumeKeyHeld = false
-        if (phase == OverlayPhase.CAPSULE_IDLE || phase == OverlayPhase.SLIM_ACTIVE) {
+        if (phase == OverlayPhase.CAPSULE_IDLE || phase == OverlayPhase.SLIM_ACTIVE || phase == OverlayPhase.ENTERING) {
             scheduleIdleDismiss(if (phase == OverlayPhase.SLIM_ACTIVE) cfg.slimIdleTimeoutMs else cfg.capsuleIdleTimeoutMs)
         }
         startLoopIfNeeded()
     }
 
+    fun notifyRingerModeChanged() {
+        invalidate()
+        startLoopIfNeeded()
+    }
+
+    fun resetIdleTimerNow() {
+        if (phase == OverlayPhase.CAPSULE_IDLE || phase == OverlayPhase.SLIM_ACTIVE) {
+            scheduleIdleDismiss(if (phase == OverlayPhase.SLIM_ACTIVE) cfg.slimIdleTimeoutMs else cfg.capsuleIdleTimeoutMs)
+        }
+    }
+
     fun beginExit() {
         mainHandler.removeCallbacks(idleDismissRunnable)
+        mainHandler.removeCallbacks(keyHoldWatchdogRunnable)
         if (phase == OverlayPhase.HIDDEN || phase == OverlayPhase.EXITING) return
         if (phase == OverlayPhase.EXPANDED_MENU) callbacks.onMorphCardClosing()
         isDraggingTouch = false
@@ -2003,10 +2317,12 @@ class VolumeOverlayView(
 
     fun hideImmediately() {
         mainHandler.removeCallbacks(idleDismissRunnable)
+        mainHandler.removeCallbacks(keyHoldWatchdogRunnable)
         stopLoop()
         isDraggingTouch = false
         isVolumeKeyHeld = false
         morphCardSignaled = false
+        forceLandscapePreview = false
         phase = OverlayPhase.HIDDEN
         showSpring.snapTo(0f)
         exitSpring.snapTo(0f)
@@ -2016,31 +2332,37 @@ class VolumeOverlayView(
         pushSpring.snapTo(0f)
         stretchTopSpring.snapTo(0f)
         stretchBotSpring.snapTo(0f)
+        stretchSideSpring.snapTo(0f)
         tiltSpring.snapTo(0f)
         visibility = GONE
-        notifyPhaseIfNeeded()
+        notifyPhaseIfNeeded(forceNotify = true)
     }
 
-    private fun notifyPhaseIfNeeded() {
-        if (phase != lastReportedPhase) {
+    private fun notifyPhaseIfNeeded(forceNotify: Boolean = false) {
+        val land = isLandscapeActive()
+        if (forceNotify || phase != lastReportedPhase || land != lastReportedLandscape) {
             lastReportedPhase = phase
-            computeStableReferenceRects(forSlim = phase == OverlayPhase.SLIM_ACTIVE)
-            callbacks.onPhaseChanged(phase, RectF(baseBarRect), RectF(menuCardRect))
+            lastReportedLandscape = land
+            computeStableReferenceRects(forSlim = phase == OverlayPhase.SLIM_ACTIVE || land)
+            callbacks.onPhaseChanged(phase, RectF(baseBarRect), RectF(menuCardRect), land)
         }
     }
 
-    // Net, gözle görülür üst/alt kenar sabitli lastik esneme!
     private fun triggerDirectionalStretch(up: Boolean, atEdge: Boolean) {
         val safeMode = DiagnosticEngine.isSafeFallbackActive() || cfg.renderMode == RenderMode.LIGHT_FAST
         if (!cfg.stretchEnabled || safeMode) return
         val mult = (if (atEdge) 1.65f else 1.0f) * cfg.directionalStretchSensitivity * cfg.stretchIntensity
-        if (up) {
-            stretchTopSpring.impulse((10.5f * mult).coerceIn(0f, 20f))
+        if (isLandscapeActive()) {
+            stretchSideSpring.impulse(((if (up) 9.5f else -9.5f) * mult).coerceIn(-16f, 16f))
         } else {
-            stretchBotSpring.impulse((10.5f * mult).coerceIn(0f, 20f))
-        }
-        if (cfg.perspectiveEnabled) {
-            tiltSpring.impulse((if (up) 2.2f else -2.2f) * cfg.perspectiveIntensity)
+            if (up) {
+                stretchTopSpring.impulse((10.5f * mult).coerceIn(0f, 20f))
+            } else {
+                stretchBotSpring.impulse((10.5f * mult).coerceIn(0f, 20f))
+            }
+            if (cfg.perspectiveEnabled) {
+                tiltSpring.impulse((if (up) 2.2f else -2.2f) * cfg.perspectiveIntensity)
+            }
         }
         sheenSpring.impulse(if (up) 2.6f else -2.6f)
     }
@@ -2072,9 +2394,11 @@ class VolumeOverlayView(
     private fun stepPhysicsAndDraw(dt: Float) {
         val safeMode = DiagnosticEngine.isSafeFallbackActive() || cfg.renderMode == RenderMode.LIGHT_FAST
         val speed = cfg.animationSpeedMultiplier
+        val land = isLandscapeActive()
 
         val targetShow = if (phase == OverlayPhase.EXITING || phase == OverlayPhase.HIDDEN) 0f else 1f
         val targetSlim = when {
+            land -> 1f
             phase == OverlayPhase.SLIM_ACTIVE -> 1f
             phase == OverlayPhase.EXITING && cfg.exitStyle == ExitStyle.SLIM_MELT -> 1f
             else -> 0f
@@ -2082,13 +2406,12 @@ class VolumeOverlayView(
         val targetMorph = if (phase == OverlayPhase.EXPANDED_MENU) 1f else 0f
         val targetExit = if (phase == OverlayPhase.EXITING) 1f else 0f
 
-        // Basılı tutulduğu sürece (dokunma veya ses tuşu) siyah damla ve itilmiş bar sabit kalır
         val holdActive = cfg.dropsEnabled && !safeMode &&
             phase != OverlayPhase.EXPANDED_MENU &&
             (isDraggingTouch || isVolumeKeyHeld)
         val targetBulge = if (holdActive) 1f else 0f
         val targetPush = if (holdActive) 1f else 0f
-        val targetTilt = if (cfg.perspectiveEnabled && !safeMode && isDraggingTouch && phase != OverlayPhase.EXPANDED_MENU) {
+        val targetTilt = if (!land && cfg.perspectiveEnabled && !safeMode && isDraggingTouch && phase != OverlayPhase.EXPANDED_MENU) {
             (if (cfg.overlaySide == OverlaySide.RIGHT) -0.45f else 0.45f) * cfg.perspectiveIntensity
         } else 0f
         val targetSheen = (0.25f + targetVolumeRatio * 0.50f).coerceIn(0f, 1f)
@@ -2101,11 +2424,12 @@ class VolumeOverlayView(
         val s6 = pushSpring.step(dt, targetPush, speed)
         val s7 = stretchTopSpring.step(dt, 0f, speed)
         val s8 = stretchBotSpring.step(dt, 0f, speed)
-        val s9 = tiltSpring.step(dt, targetTilt, speed)
-        val s10 = exitSpring.step(dt, targetExit, if (cfg.exitStyle == ExitStyle.FAST_FADE) speed * 1.45f else speed)
-        val s11 = sheenSpring.step(dt, targetSheen, speed)
+        val s9 = stretchSideSpring.step(dt, 0f, speed)
+        val s10 = tiltSpring.step(dt, targetTilt, speed)
+        val s11 = exitSpring.step(dt, targetExit, if (cfg.exitStyle == ExitStyle.FAST_FADE || cfg.exitStyle == ExitStyle.BLADE_RETRACT) speed * 1.45f else speed)
+        val s12 = sheenSpring.step(dt, targetSheen, speed)
 
-        if (phase == OverlayPhase.ENTERING && showSpring.value >= 0.85f) {
+        if (!land && phase == OverlayPhase.ENTERING && showSpring.value >= 0.85f) {
             phase = OverlayPhase.CAPSULE_IDLE
             notifyPhaseIfNeeded()
         }
@@ -2118,7 +2442,7 @@ class VolumeOverlayView(
 
         invalidate()
 
-        val allSettled = s1 && s2 && s3 && s4 && s5 && s6 && s7 && s8 && s9 && s10 && s11
+        val allSettled = s1 && s2 && s3 && s4 && s5 && s6 && s7 && s8 && s9 && s10 && s11 && s12
         if (phase == OverlayPhase.EXITING && exitSpring.value >= 0.96f && showSpring.value <= 0.04f) {
             hideImmediately()
             callbacks.onOverlayFullyHidden()
@@ -2139,7 +2463,11 @@ class VolumeOverlayView(
         val (viewW, viewH) = resolveDisplaySize()
         if (viewW <= 2f || viewH <= 2f) return
 
+        val land = isLandscapeActive()
         val highQuality = !DiagnosticEngine.isSafeFallbackActive() && cfg.renderMode == RenderMode.HIGH_QUALITY_GLASS
+        val safeMode = DiagnosticEngine.isSafeFallbackActive() || cfg.renderMode == RenderMode.LIGHT_FAST
+        val dimFactor = NightModeHelper.resolveDimFactor(cfg)
+
         val showT = showSpring.value.coerceIn(0f, 1.25f)
         val slimT = slimSpring.value.coerceIn(0f, 1.15f)
         val morphT = morphSpring.value.coerceIn(0f, 1.08f)
@@ -2148,17 +2476,20 @@ class VolumeOverlayView(
         if (overallAlpha <= 0.01f) return
 
         computeStableReferenceRects(forSlim = false)
+
+        if (land) {
+            drawLandscapeFrame(canvas, viewW, highQuality, safeMode, dimFactor, showT, morphT, exitT, overallAlpha)
+            return
+        }
+
         val capW = capsuleRefRect.width()
         val capH = capsuleRefRect.height()
         val slimW = cfg.slimWidthDp * density
         val slimH = cfg.slimHeightDp * density
 
-        // 1. Kapsül ↔ İnce şerit ara boyutu
         var barW = capW + (slimW - capW) * slimT.coerceIn(0f, 1f)
         var barH = capH + (slimH - capH) * slimT.coerceIn(0f, 1f)
 
-        // 2. Net üst/alt kenar sabitli lastik esneme!
-        val safeMode = DiagnosticEngine.isSafeFallbackActive() || cfg.renderMode == RenderMode.LIGHT_FAST
         val topPullPx = if (cfg.stretchEnabled && !safeMode && morphT < 0.08f) {
             (stretchTopSpring.value * 16f * density).coerceIn(-10f * density, 34f * density)
         } else 0f
@@ -2168,7 +2499,7 @@ class VolumeOverlayView(
         val totalPullRatio = ((topPullPx + botPullPx) / max(barH, 40f)).coerceIn(-0.14f, 0.28f)
         barW *= (1f - totalPullRatio * 0.26f).coerceIn(0.82f, 1.08f)
 
-        // 3. Giriş & çıkış geometrisi
+        // Giriş geometrisi
         if (phase == OverlayPhase.ENTERING) {
             when (cfg.entryStyle) {
                 EntryStyle.CENTER_EXPAND -> barH *= (0.34f + 0.66f * showT.coerceIn(0f, 1.08f))
@@ -2177,14 +2508,28 @@ class VolumeOverlayView(
                     barW *= pop
                     barH *= pop
                 }
+                EntryStyle.LIQUID_MERGE -> {
+                    val mergeGrow = (0.42f + 0.58f * showT).coerceIn(0.35f, 1.10f)
+                    barW *= mergeGrow
+                    barH *= (0.58f + 0.42f * showT).coerceIn(0.45f, 1.08f)
+                }
                 else -> Unit
             }
         }
+
+        // Çıkış geometrisi
+        var bladeYOffset = 0f
         if (phase == OverlayPhase.EXITING) {
             when (cfg.exitStyle) {
                 ExitStyle.PINCH_SLIDE_DARKEN -> {
                     barW *= (1f - exitT * 0.44f).coerceAtLeast(0.30f)
                     barH *= (1f - exitT * 0.28f).coerceAtLeast(0.56f)
+                }
+                ExitStyle.BLADE_RETRACT -> {
+                    val bladeTargetW = max(3f * density, barW * (1f - exitT * 0.92f))
+                    barW = bladeTargetW
+                    barH *= (1f + exitT * 0.14f)
+                    bladeYOffset = -exitT * 18f * density
                 }
                 ExitStyle.CENTER_RETRACT -> {
                     barW *= (1f - exitT * 0.64f).coerceAtLeast(0.20f)
@@ -2204,12 +2549,12 @@ class VolumeOverlayView(
         } else 0f
         val entrySlide = (1f - showT.coerceIn(0f, 1f)) * (barW * 0.9f + baseMargin)
         val exitSlide = if (phase == OverlayPhase.EXITING &&
-            (cfg.exitStyle == ExitStyle.PINCH_SLIDE_DARKEN || cfg.exitStyle == ExitStyle.CENTER_RETRACT)
+            (cfg.exitStyle == ExitStyle.PINCH_SLIDE_DARKEN || cfg.exitStyle == ExitStyle.CENTER_RETRACT || cfg.exitStyle == ExitStyle.BLADE_RETRACT)
         ) {
             exitT * (barW + baseMargin * 1.4f)
         } else 0f
 
-        val cy = capsuleRefRect.centerY()
+        val cy = capsuleRefRect.centerY() + bladeYOffset
         val barTop = cy - barH * 0.5f - topPullPx
         val barBot = cy + barH * 0.5f + botPullPx
         val barLeft: Float
@@ -2222,7 +2567,7 @@ class VolumeOverlayView(
             barRight = barLeft + barW
         }
 
-        // 4. MORPH: Bar kendi gövdesinden kompakt kontrol kartına esneyip büyür!
+        // MORPH: Bar kendi gövdesinden tok kontrol kartına esneyip büyür
         val m = morphT.coerceIn(0f, 1.08f)
         drawRect.set(
             barLeft + (menuCardRect.left - barLeft) * m,
@@ -2238,12 +2583,12 @@ class VolumeOverlayView(
             } else r
         }
 
-        // 5. HER ZAMAN SİMSİYAH (#000000) kenar damlası / giriş dalgası
+        // Simsiyah (#000000) kenar damlası / Sıvı Damla Birleşmesi
         if (cfg.dropsEnabled && !safeMode && morphT < 0.15f) {
-            val entryWave = if (phase == OverlayPhase.ENTERING && cfg.entryStyle == EntryStyle.EDGE_BULGE) {
+            val waveEntry = if (phase == OverlayPhase.ENTERING && (cfg.entryStyle == EntryStyle.EDGE_BULGE || cfg.entryStyle == EntryStyle.LIQUID_MERGE)) {
                 (1f - showT.coerceIn(0f, 1f)) * 1.15f
             } else 0f
-            val bulgeStrength = max(bulgeSpring.value, entryWave).coerceIn(0f, 1.35f)
+            val bulgeStrength = max(bulgeSpring.value, waveEntry).coerceIn(0f, 1.35f)
             val bulgePx = bulgeStrength * cfg.dropExtensionDp * density
             if (bulgePx > 0.6f) {
                 renderer.drawBlackEdgeDroplet(
@@ -2258,9 +2603,18 @@ class VolumeOverlayView(
                     contourEnabled = cfg.dropContourEnabled
                 )
             }
+            // LIQUID_MERGE serbest siyah çekirdek birleşme efekti
+            if (phase == OverlayPhase.ENTERING && cfg.entryStyle == EntryStyle.LIQUID_MERGE && showT < 0.92f) {
+                val p = showT.coerceIn(0f, 1f)
+                val edgeX = if (cfg.overlaySide == OverlaySide.RIGHT) viewW else 0f
+                val blobCx = edgeX + (drawRect.centerX() - edgeX) * (p * 1.15f).coerceIn(0f, 1f)
+                val blobRx = (18f * density * (1f - p * 0.55f)).coerceAtLeast(4f * density)
+                val blobRy = (30f * density * (1f - p * 0.45f)).coerceAtLeast(6f * density)
+                renderer.drawBlackMergeBlob(canvas, blobCx, cy, blobRx, blobRy, (1f - p * 0.85f) * overallAlpha)
+            }
         }
 
-        // 6. İsteğe bağlı 3B perspektif eğimi
+        // İsteğe bağlı 3B perspektif eğimi
         val savePersp = canvas.save()
         if (cfg.perspectiveEnabled && highQuality && morphT < 0.1f) {
             val yaw = (tiltSpring.value * cfg.perspectiveAngleDeg * cfg.perspectiveIntensity).coerceIn(-36f, 36f)
@@ -2278,11 +2632,15 @@ class VolumeOverlayView(
             }
         }
 
-        // 7. Sıvı cam gövde (morph sırasında dolgu ve ikon yumuşakça söner, yerini kompakt kontrollere bırakır)
+        // TOK MORPH KART: Açıldığında gövde opaklığını otomatik 0.93–0.96 bandına çeker
         val drawVol = if (cfg.smoothVisualTracking) volVisualSpring.value else targetVolumeRatio
         val barContentFade = (1f - morphT * 2.8f).coerceIn(0f, 1f)
-        val drawCfg = if (m > 0.05f) {
-            cfg.copy(barBodyAlpha = max(cfg.barBodyAlpha, 0.84f + 0.12f * m.coerceIn(0f, 1f)))
+        val drawCfg = if (m > 0.04f) {
+            val targetColor = ColorHelper.blend(cfg.barBodyColor, Color.rgb(16, 19, 26), (m * 0.85f).coerceIn(0f, 0.85f))
+            cfg.copy(
+                barBodyColor = targetColor,
+                barBodyAlpha = max(cfg.barBodyAlpha, 0.92f + 0.04f * m.coerceIn(0f, 1f))
+            )
         } else cfg
 
         renderer.drawLiquidGlassBar(
@@ -2294,7 +2652,9 @@ class VolumeOverlayView(
             overallAlpha = overallAlpha,
             sheenShift01 = sheenSpring.value,
             highQuality = highQuality,
-            drawFill = barContentFade > 0.04f
+            drawFill = barContentFade > 0.04f,
+            horizontal = false,
+            dimFactor = dimFactor
         )
 
         if (phase == OverlayPhase.EXITING && cfg.exitStyle == ExitStyle.PINCH_SLIDE_DARKEN && exitT > 0.05f) {
@@ -2302,11 +2662,12 @@ class VolumeOverlayView(
             canvas.drawRoundRect(drawRect, cornerRadius, cornerRadius, pinchTintPaint)
         }
 
-        // 8. Yumuşak medya ikonu (tema-kilitli bağımsız Mavi / Sarı / Kırmızı)
+        // Yumuşak medya ikonu (tema-kilitli bağımsız Mavi / Sarı / Kırmızı)
         val iconAlpha = overallAlpha * (1f - slimT * 1.45f).coerceIn(0f, 1f) * barContentFade
         if (iconAlpha > 0.04f && drawRect.width() > 26f * density) {
             val ringer = callbacks.getRingerMode()
-            val iconCol = cfg.resolveIconColor(ringer, targetVolumeRatio <= 0.002f)
+            val rawIconCol = cfg.resolveIconColor(ringer, targetVolumeRatio <= 0.002f)
+            val iconCol = if (dimFactor < 0.99f) ColorHelper.blend(Color.BLACK, rawIconCol, dimFactor) else rawIconCol
             val iconSize = (drawRect.width() * 0.44f).coerceIn(14f * density, 26f * density)
             renderer.drawSoftSpeakerIcon(
                 canvas = canvas,
@@ -2323,8 +2684,100 @@ class VolumeOverlayView(
         canvas.restoreToCount(savePersp)
     }
 
+    private fun drawLandscapeFrame(
+        canvas: Canvas,
+        viewW: Float,
+        highQuality: Boolean,
+        safeMode: Boolean,
+        dimFactor: Float,
+        showT: Float,
+        morphT: Float,
+        exitT: Float,
+        overallAlpha: Float
+    ) {
+        val m = morphT.coerceIn(0f, 1.08f)
+        val stripWBase = capsuleRefRect.width()
+        val stripHBase = capsuleRefRect.height()
+
+        val sidePull = if (cfg.stretchEnabled && !safeMode && m < 0.08f) {
+            (stretchSideSpring.value * 11f * density).coerceIn(-16f * density, 16f * density)
+        } else 0f
+
+        var curW = stripWBase + abs(sidePull) * 0.8f
+        var curH = stripHBase
+        var slideY = (1f - showT.coerceIn(0f, 1f)) * -(stripHBase + 24f * density)
+
+        if (phase == OverlayPhase.EXITING) {
+            if (cfg.exitStyle == ExitStyle.BLADE_RETRACT) {
+                curH = max(2.5f * density, stripHBase * (1f - exitT * 0.82f))
+                curW = stripWBase * (1f + exitT * 0.12f)
+                slideY = -exitT * (stripHBase + 24f * density)
+            } else {
+                slideY = -exitT * (stripHBase + 20f * density)
+            }
+        }
+
+        val cx = capsuleRefRect.centerX() + sidePull * 0.35f
+        val barTop = capsuleRefRect.top + slideY
+        val barLeft = cx - curW * 0.5f
+        val barRight = barLeft + curW
+        val barBot = barTop + curH
+
+        drawRect.set(
+            barLeft + (menuCardRect.left - barLeft) * m,
+            barTop + (menuCardRect.top - barTop) * m,
+            barRight + (menuCardRect.right - barRight) * m,
+            barBot + (menuCardRect.bottom - barBot) * m
+        )
+        val baseCorner = min(curW, curH) * 0.5f
+        val menuCorner = 26f * density
+        val cornerRadius = baseCorner + (menuCorner - baseCorner) * m.coerceIn(0f, 1f)
+
+        // Yatay modda üst orta kenardan aşağı kabaran simsiyah damla
+        if (cfg.dropsEnabled && !safeMode && m < 0.12f) {
+            val waveEntry = if (phase == OverlayPhase.ENTERING && (cfg.entryStyle == EntryStyle.EDGE_BULGE || cfg.entryStyle == EntryStyle.LIQUID_MERGE)) {
+                (1f - showT.coerceIn(0f, 1f)) * 1.1f
+            } else 0f
+            val bulgeStrength = max(bulgeSpring.value, waveEntry).coerceIn(0f, 1.3f)
+            val bulgePx = bulgeStrength * (cfg.dropExtensionDp * 0.85f) * density
+            if (bulgePx > 0.6f) {
+                renderer.drawTopBlackEdgeDroplet(
+                    canvas = canvas,
+                    viewWidth = viewW,
+                    centerX = viewW * 0.5f,
+                    bulgeAmountPx = bulgePx,
+                    spanHalfPx = (stripWBase * 0.34f).coerceAtLeast(36f * density),
+                    alpha = overallAlpha * (1f - m * 6f).coerceIn(0f, 1f),
+                    contourEnabled = cfg.dropContourEnabled
+                )
+            }
+        }
+
+        val drawVol = if (cfg.smoothVisualTracking) volVisualSpring.value else targetVolumeRatio
+        val barContentFade = (1f - m * 2.8f).coerceIn(0f, 1f)
+        val drawCfg = if (m > 0.04f) {
+            val targetColor = ColorHelper.blend(cfg.barBodyColor, Color.rgb(16, 19, 26), (m * 0.85f).coerceIn(0f, 0.85f))
+            cfg.copy(barBodyColor = targetColor, barBodyAlpha = max(cfg.barBodyAlpha, 0.92f + 0.04f * m.coerceIn(0f, 1f)))
+        } else cfg
+
+        renderer.drawLiquidGlassBar(
+            canvas = canvas,
+            rect = drawRect,
+            cornerRadius = cornerRadius,
+            volumeRatio = drawVol,
+            cfg = drawCfg,
+            overallAlpha = overallAlpha,
+            sheenShift01 = sheenSpring.value,
+            highQuality = highQuality,
+            drawFill = barContentFade > 0.04f,
+            horizontal = (m < 0.25f),
+            dimFactor = dimFactor
+        )
+    }
+
     override fun onDetachedFromWindow() {
         mainHandler.removeCallbacks(idleDismissRunnable)
+        mainHandler.removeCallbacks(keyHoldWatchdogRunnable)
         stopLoop()
         super.onDetachedFromWindow()
     }
@@ -2336,7 +2789,7 @@ class VolumeOverlayView(
 }
 
 // ============================================================================
-// 7. KOMPAKT MORPH KONTROL KARTI (TÜM EKRANI KAPLAMAZ — BARIN KENDİSİ BÜYÜR)
+// 7. TOK KOYU MORPH KONTROL KARTI + CANLI MEDYA ŞERİDİ
 // ============================================================================
 
 class CompactMorphCardContent(
@@ -2350,8 +2803,11 @@ class CompactMorphCardContent(
 
     private val density = context.resources.displayMetrics.density
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    private val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    private val uiHandler = Handler(Looper.getMainLooper())
     private var mediaPill: VerticalVolumePillView? = null
     private var btStatusTv: TextView? = null
+    private var playPauseBtn: TextView? = null
     private var showMoreStreams = false
     private var showEqBands = false
 
@@ -2375,11 +2831,38 @@ class CompactMorphCardContent(
         val maxV = VolumeMath.getMaxMediaStep(audioManager)
         val cur = VolumeMath.getCurrentMediaStep(audioManager)
         mediaPill?.setRatio(VolumeMath.stepToRatio(cur, maxV))
+        refreshPlayPauseLabel()
+    }
+
+    private fun refreshPlayPauseLabel() {
+        val active = DiagnosticEngine.safeRun("MediaKey", false, countRecovery = false) { audioManager.isMusicActive }
+        playPauseBtn?.text = if (active) "Duraklat" else "Oynat"
+    }
+
+    private fun setRingerModeSafely(targetMode: Int) {
+        if (targetMode == AudioManager.RINGER_MODE_SILENT && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
+            !notificationManager.isNotificationPolicyAccessGranted
+        ) {
+            Toast.makeText(context, "Sessiz mod için Rahatsız Etmeyin izni gerekli", Toast.LENGTH_SHORT).show()
+            SystemShortcuts.openDndAccessSettings(context)
+            return
+        }
+        DiagnosticEngine.safeRunUnit("AudioBridge", countRecovery = false) {
+            audioManager.ringerMode = targetMode
+        }
     }
 
     fun rebuild() {
         removeAllViews()
         val cfg = cfgProvider()
+        val dim = NightModeHelper.resolveDimFactor(cfg)
+
+        // Arka plandaki simgeler yazıları bozmasın diye tok koyu yarı-opak cam zemin!
+        background = pillBg(
+            ColorHelper.withAlpha(Color.rgb(16, 20, 28), 0.90f),
+            Color.argb((66 * dim).roundToInt().coerceIn(24, 90), 255, 255, 255),
+            26f
+        )
 
         // Üst başlık + Kapat
         val header = LinearLayout(context).apply {
@@ -2395,14 +2878,74 @@ class CompactMorphCardContent(
         })
         header.addView(TextView(context).apply {
             text = "Kapat"
-            setTextColor(Color.rgb(218, 228, 246))
+            setTextColor(Color.rgb(222, 232, 248))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
             typeface = Typeface.DEFAULT_BOLD
             setPadding(dp(10f), dp(5f), dp(10f), dp(5f))
-            background = pillBg(Color.argb(46, 255, 255, 255), Color.argb(72, 255, 255, 255), 11f)
+            background = pillBg(Color.argb(56, 255, 255, 255), Color.argb(82, 255, 255, 255), 11f)
             setOnClickListener { onCloseRequested() }
         })
         addView(header)
+
+        // 1. Canlı Medya Oynatıcı Mini Şeridi (tek satır: Önceki / Oynat-Duraklat / Sonraki)
+        val mediaStrip = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(6f), dp(6f), dp(6f), dp(6f))
+            background = pillBg(Color.argb(38, 255, 255, 255), Color.argb(56, 255, 255, 255), 14f)
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(8f)
+            }
+        }
+        val prevBtn = TextView(context).apply {
+            text = "Önceki"
+            gravity = Gravity.CENTER
+            setTextColor(Color.rgb(226, 234, 248))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.4f)
+            setPadding(dp(6f), dp(6f), dp(6f), dp(6f))
+            layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
+            setOnClickListener {
+                VolumeMath.dispatchMediaKey(audioManager, KeyEvent.KEYCODE_MEDIA_PREVIOUS)
+                HapticHelper.tick(context, this)
+                uiHandler.postDelayed({ refreshPlayPauseLabel() }, 180L)
+            }
+        }
+        val ppBtn = TextView(context).apply {
+            text = if (DiagnosticEngine.safeRun("MediaKey", false, countRecovery = false) { audioManager.isMusicActive }) "Duraklat" else "Oynat"
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(8f), dp(6f), dp(8f), dp(6f))
+            background = pillBg(Color.argb(72, 10, 132, 255), Color.argb(165, 110, 184, 255), 10f)
+            layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1.15f).apply {
+                leftMargin = dp(5f)
+                rightMargin = dp(5f)
+            }
+            setOnClickListener {
+                VolumeMath.dispatchMediaKey(audioManager, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+                HapticHelper.tick(context, this, strong = true)
+                uiHandler.postDelayed({ refreshPlayPauseLabel() }, 200L)
+            }
+        }
+        playPauseBtn = ppBtn
+        val nextBtn = TextView(context).apply {
+            text = "Sonraki"
+            gravity = Gravity.CENTER
+            setTextColor(Color.rgb(226, 234, 248))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.4f)
+            setPadding(dp(6f), dp(6f), dp(6f), dp(6f))
+            layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
+            setOnClickListener {
+                VolumeMath.dispatchMediaKey(audioManager, KeyEvent.KEYCODE_MEDIA_NEXT)
+                HapticHelper.tick(context, this)
+                uiHandler.postDelayed({ refreshPlayPauseLabel() }, 180L)
+            }
+        }
+        mediaStrip.addView(prevBtn)
+        mediaStrip.addView(ppBtn)
+        mediaStrip.addView(nextBtn)
+        addView(mediaStrip)
 
         // Kompakt kaydırılabilir gövde
         val scroll = ScrollView(context).apply {
@@ -2413,7 +2956,7 @@ class CompactMorphCardContent(
         }
         val body = LinearLayout(context).apply { orientation = VERTICAL }
 
-        // 1. Mod Seçici (Sesli Mavi / Titreşim Sarı / Sessiz Kırmızı)
+        // 2. Mod Seçici (Sesli Mavi / Titreşim Sarı / Sessiz Kırmızı)
         val modeRow = LinearLayout(context).apply { orientation = HORIZONTAL }
         val ringer = DiagnosticEngine.safeRun("AudioBridge", AudioManager.RINGER_MODE_NORMAL, countRecovery = false) {
             audioManager.ringerMode
@@ -2427,22 +2970,20 @@ class CompactMorphCardContent(
             modeRow.addView(TextView(context).apply {
                 text = label
                 gravity = Gravity.CENTER
-                setTextColor(if (active) Color.WHITE else Color.rgb(206, 216, 236))
+                setTextColor(if (active) Color.WHITE else Color.rgb(212, 222, 240))
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.8f)
                 typeface = if (active) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
                 setPadding(dp(4f), dp(8f), dp(4f), dp(8f))
                 background = pillBg(
-                    if (active) ColorHelper.withAlpha(col, 0.36f) else Color.argb(30, 255, 255, 255),
-                    if (active) ColorHelper.withAlpha(col, 0.90f) else Color.argb(46, 255, 255, 255),
+                    if (active) ColorHelper.withAlpha(col, 0.42f) else Color.argb(38, 255, 255, 255),
+                    if (active) ColorHelper.withAlpha(col, 0.94f) else Color.argb(56, 255, 255, 255),
                     12f
                 )
                 layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
                     if (idx > 0) leftMargin = dp(6f)
                 }
                 setOnClickListener {
-                    DiagnosticEngine.safeRunUnit("AudioBridge", countRecovery = false) {
-                        audioManager.ringerMode = mode
-                    }
+                    setRingerModeSafely(mode)
                     HapticHelper.tick(context, this, strong = true)
                     rebuild()
                 }
@@ -2450,11 +2991,11 @@ class CompactMorphCardContent(
         }
         body.addView(modeRow)
 
-        // 2. Yan yana dikey iOS ses sütunları
+        // 3. Yan yana 4 dikey ses sütunu
         val pillars = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER
-            setPadding(0, dp(12f), 0, dp(6f))
+            setPadding(0, dp(10f), 0, dp(4f))
         }
         val streams = listOf(
             Triple("Medya", AudioManager.STREAM_MUSIC, cfg.iconNormalColor),
@@ -2480,14 +3021,13 @@ class CompactMorphCardContent(
                     VolumeMath.setStreamStepSafe(audioManager, stream, targetStep)
                 }
             }.apply {
-                layoutParams = LayoutParams(0, dp(148f), 1f)
+                layoutParams = LayoutParams(0, dp(138f), 1f)
             }
             if (stream == AudioManager.STREAM_MUSIC) mediaPill = pill
             pillars.addView(pill)
         }
         body.addView(pillars)
 
-        // Arama ve Asistan açılır satır
         body.addView(TextView(context).apply {
             text = if (showMoreStreams) "Arama & Asistan'ı Gizle ▲" else "Arama & Asistan Kanalları ▼"
             gravity = Gravity.CENTER
@@ -2504,7 +3044,7 @@ class CompactMorphCardContent(
             addCompactSlider(body, "Asistan", VolumeMath.resolveAssistantStream())
         }
 
-        // 3. Ses ayarlarının hemen altında Sound Assistant yönlendirmesi
+        // 4. Sound Assistant kısayolu
         body.addView(TextView(context).apply {
             text = "Sound Assistant'ı Aç"
             gravity = Gravity.CENTER
@@ -2512,7 +3052,7 @@ class CompactMorphCardContent(
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.2f)
             typeface = Typeface.DEFAULT_BOLD
             setPadding(dp(10f), dp(9f), dp(10f), dp(9f))
-            background = pillBg(Color.argb(72, 10, 132, 255), Color.argb(170, 102, 178, 255), 12f)
+            background = pillBg(Color.argb(86, 10, 132, 255), Color.argb(180, 102, 178, 255), 12f)
             layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
                 topMargin = dp(4f)
             }
@@ -2522,12 +3062,12 @@ class CompactMorphCardContent(
             }
         })
 
-        // 4. Ses çıkışı değiştirme (Hoparlör ↔ Bluetooth)
+        // 5. Hoparlör ↔ Bluetooth çıkış geçişi
         val btConnected = btController.isBtConnected()
         val btLabel = btController.getPrimaryBtLabel() ?: "Bluetooth"
         val status = TextView(context).apply {
             text = if (btConnected) "Bağlı: $btLabel" else "Çıkış: Cihaz hoparlörü"
-            setTextColor(Color.rgb(196, 210, 234))
+            setTextColor(Color.rgb(206, 218, 240))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
             setPadding(dp(2f), dp(10f), 0, dp(4f))
         }
@@ -2541,7 +3081,7 @@ class CompactMorphCardContent(
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             setPadding(dp(6f), dp(8f), dp(6f), dp(8f))
-            background = pillBg(Color.argb(38, 255, 255, 255), Color.argb(65, 255, 255, 255), 11f)
+            background = pillBg(Color.argb(46, 255, 255, 255), Color.argb(72, 255, 255, 255), 11f)
             layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
             setOnClickListener {
                 val res = btController.switchOutput(toBluetooth = false)
@@ -2557,8 +3097,8 @@ class CompactMorphCardContent(
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             setPadding(dp(6f), dp(8f), dp(6f), dp(8f))
             background = pillBg(
-                if (btConnected) Color.argb(68, 48, 209, 88) else Color.argb(26, 255, 255, 255),
-                if (btConnected) Color.argb(175, 48, 209, 88) else Color.argb(48, 255, 255, 255),
+                if (btConnected) Color.argb(80, 48, 209, 88) else Color.argb(34, 255, 255, 255),
+                if (btConnected) Color.argb(185, 48, 209, 88) else Color.argb(56, 255, 255, 255),
                 11f
             )
             layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(6f) }
@@ -2571,7 +3111,7 @@ class CompactMorphCardContent(
         })
         body.addView(btRow)
 
-        // 5. Ekolayzır (Samsung EQ öncelikli + isteğe bağlı uygulama içi 5-bant)
+        // 6. Samsung EQ / Dolby + isteğe bağlı 5-Bant EQ
         val eqRow = LinearLayout(context).apply {
             orientation = HORIZONTAL
             layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
@@ -2585,7 +3125,7 @@ class CompactMorphCardContent(
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.8f)
             typeface = Typeface.DEFAULT_BOLD
             setPadding(dp(8f), dp(8f), dp(8f), dp(8f))
-            background = pillBg(Color.argb(58, 175, 82, 222), Color.argb(165, 208, 144, 255), 11f)
+            background = pillBg(Color.argb(72, 175, 82, 222), Color.argb(175, 208, 144, 255), 11f)
             layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
             setOnClickListener {
                 onCloseRequested()
@@ -2595,10 +3135,10 @@ class CompactMorphCardContent(
         eqRow.addView(TextView(context).apply {
             text = if (showEqBands) "Gizle" else "5-Bant"
             gravity = Gravity.CENTER
-            setTextColor(Color.rgb(220, 228, 246))
+            setTextColor(Color.rgb(226, 234, 248))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.8f)
             setPadding(dp(10f), dp(8f), dp(10f), dp(8f))
-            background = pillBg(Color.argb(36, 255, 255, 255), Color.argb(65, 255, 255, 255), 11f)
+            background = pillBg(Color.argb(46, 255, 255, 255), Color.argb(72, 255, 255, 255), 11f)
             layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(6f) }
             setOnClickListener {
                 showEqBands = !showEqBands
@@ -2618,7 +3158,7 @@ class CompactMorphCardContent(
             }
             val eqMsg = TextView(context).apply {
                 text = eqController.getStatusText()
-                setTextColor(Color.rgb(198, 212, 236))
+                setTextColor(Color.rgb(206, 218, 240))
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.8f)
                 layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
             }
@@ -2644,7 +3184,7 @@ class CompactMorphCardContent(
                     }
                     row.addView(TextView(context).apply {
                         text = labels.getOrElse(i) { "B${i + 1}" }
-                        setTextColor(Color.rgb(214, 224, 242))
+                        setTextColor(Color.rgb(220, 230, 246))
                         setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
                         layoutParams = LayoutParams(dp(48f), LayoutParams.WRAP_CONTENT)
                     })
@@ -2697,7 +3237,7 @@ class CompactMorphCardContent(
         }
         row.addView(TextView(context).apply {
             text = label
-            setTextColor(Color.rgb(220, 228, 246))
+            setTextColor(Color.rgb(224, 232, 248))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.2f)
             layoutParams = LayoutParams(dp(56f), LayoutParams.WRAP_CONTENT)
         })
@@ -2723,10 +3263,16 @@ class CompactMorphCardContent(
         })
         parent.addView(row)
     }
+
+    override fun onDetachedFromWindow() {
+        uiHandler.removeCallbacksAndMessages(null)
+        super.onDetachedFromWindow()
+    }
 }
 
 // ============================================================================
-// 8. ERİŞİLEBİLİRLİK SERVİSİ (2-KATMANLI KALICI PENCERE + BASILI TUTMA TEKRARI)
+// 8. ERİŞİLEBİLİRLİK SERVİSİ (KADEMELİ TEKRAR, ACTION_OUTSIDE, WATCHDOG,
+//    INSTAGRAM PASS-THROUGH, YATAY ŞERİT VE KULAKLIK SES HAFIZASI)
 // ============================================================================
 
 class VolumeAccessibilityService : AccessibilityService() {
@@ -2734,12 +3280,14 @@ class VolumeAccessibilityService : AccessibilityService() {
     companion object {
         const val ACTION_PREVIEW_CAPSULE = "com.iosvolume.control.ACTION_PREVIEW_CAPSULE"
         const val ACTION_PREVIEW_SLIM = "com.iosvolume.control.ACTION_PREVIEW_SLIM"
+        const val ACTION_PREVIEW_LANDSCAPE = "com.iosvolume.control.ACTION_PREVIEW_LANDSCAPE"
         const val ACTION_PREVIEW_MENU = "com.iosvolume.control.ACTION_PREVIEW_MENU"
         private const val VOLUME_CHANGED_ACTION = "android.media.VOLUME_CHANGED_ACTION"
     }
 
     private lateinit var windowManager: WindowManager
     private lateinit var audioManager: AudioManager
+    private lateinit var notificationManager: NotificationManager
     private lateinit var btController: BluetoothOutputController
     private lateinit var eqController: RealEqualizerController
 
@@ -2748,51 +3296,92 @@ class VolumeAccessibilityService : AccessibilityService() {
     private val touchSlop by lazy { ViewConfiguration.get(this).scaledTouchSlop.toFloat() }
     private val longPressTimeoutMs by lazy { ViewConfiguration.getLongPressTimeout().toLong().coerceIn(400L, 620L) }
 
-    // 1. Kalıcı görsel katman (FLAG_NOT_TOUCHABLE — Ana ekranda bile 0 gecikme, 0 klip)
     private var visualView: VolumeOverlayView? = null
     private var visualAttached = false
 
-    // 2. Birebir bar/şerit boyutlu şeffaf dokunma katmanı (ince şeritte 0 fazla hitbox!)
     private var touchProxyView: View? = null
     private var touchProxyAttached = false
     private var touchProxyParams: WindowManager.LayoutParams? = null
 
-    // 3. Morph tamamlanınca beliren kompakt kart katmanı (dışa dokununca geri küçülür)
     private var menuBackdrop: FrameLayout? = null
     private var menuCardContent: CompactMorphCardContent? = null
     private var menuAttached = false
 
     private var lastKnownMediaStep = -1
     private var receiversRegistered = false
+    private var currentForegroundPackage = ""
+    private var passThroughKeyDownActive = false
 
     // Dokunma takip durumu
     private var downRawX = 0f
     private var downRawY = 0f
-    private var lastMoveRawY = 0f
+    private var lastMovePrimary = 0f
     private var movedBeyondSlop = false
     private var longPressFired = false
     private var draggingBar = false
     private var lastTickHapticStep = -1
+    private var lastMagneticZone = 0 // -1=%0, 0=orta, +1=%100
 
-    // Ses tuşuna basılı tutma tekrar zamanlayıcısı (kritik bug düzeltmesi!)
-    private var heldKeyDir = 0 // +1 = UP, -1 = DOWN, 0 = yok
+    // Kulaklık / Bluetooth ses hafızası takipçisi
+    private var headsetCallbackRegistered = false
+    private var headsetCallbackInitialized = false
+    private var wasHeadsetConnected = false
+    private val audioDeviceCallback = object : AudioDeviceCallback() {
+        override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
+            handleAudioRouteChanged()
+        }
+
+        override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
+            handleAudioRouteChanged()
+        }
+    }
+
+    // Kademeli ses tuşu tekrar zamanlayıcısı (otomatik silah hissini tamamen bitirir!)
+    private var heldKeyDir = 0
     private var holdStartedMs = 0L
+    private val heldWatchdogRunnable = Runnable {
+        if (heldKeyDir != 0) {
+            heldKeyDir = 0
+            mainHandler.removeCallbacks(keyRepeatRunnable)
+            visualView?.onVolumeKeyReleased()
+        }
+    }
     private val keyRepeatRunnable = object : Runnable {
         override fun run() {
             if (heldKeyDir == 0 || !::audioManager.isInitialized) return
-            if (SystemClock.uptimeMillis() - holdStartedMs > 4200L) {
+            val elapsed = SystemClock.uptimeMillis() - holdStartedMs
+            if (elapsed > 4500L) {
                 heldKeyDir = 0
                 visualView?.onVolumeKeyReleased()
                 return
             }
             performVolumeKeyStep(isUp = heldKeyDir > 0, isFirstPress = false)
-            mainHandler.postDelayed(this, 75L)
+            mainHandler.removeCallbacks(heldWatchdogRunnable)
+            mainHandler.postDelayed(heldWatchdogRunnable, 500L)
+
+            val maxV = VolumeMath.getMaxMediaStep(audioManager)
+            val nextDelay = when {
+                maxV <= 15 -> when {
+                    elapsed < 900L -> 155L
+                    elapsed < 1700L -> 120L
+                    else -> 95L
+                }
+                else -> when {
+                    elapsed < 900L -> 140L
+                    elapsed < 1700L -> 112L
+                    else -> 90L
+                }
+            }
+            mainHandler.postDelayed(this, nextDelay)
         }
     }
 
     private val longPressRunnable = Runnable {
         DiagnosticEngine.safeRunUnit("OverlayTouch", countRecovery = false) {
-            if (draggingBar && !movedBeyondSlop && visualView?.phase == OverlayPhase.CAPSULE_IDLE) {
+            val ph = visualView?.phase ?: OverlayPhase.HIDDEN
+            val canMorph = (ph == OverlayPhase.CAPSULE_IDLE) ||
+                (visualView?.isLandscapeActive() == true && ph == OverlayPhase.SLIM_ACTIVE)
+            if (draggingBar && !movedBeyondSlop && canMorph) {
                 longPressFired = true
                 draggingBar = false
                 visualView?.setTouchDragging(false)
@@ -2812,7 +3401,7 @@ class VolumeAccessibilityService : AccessibilityService() {
                         visualView?.applyConfig(cfg)
                         val v = visualView
                         if (v != null && v.phase != OverlayPhase.HIDDEN) {
-                            updateTouchProxyForPhase(v.phase, v.getCurrentBaseBarRect())
+                            updateTouchProxyForPhase(v.phase, v.getCurrentBaseBarRect(), v.isLandscapeActive())
                         }
                         if (cfg.eqEnabled) eqController.attachAndApply(cfg) else eqController.release()
                     }
@@ -2820,13 +3409,21 @@ class VolumeAccessibilityService : AccessibilityService() {
                         ensureWindowsAttached()
                         val maxV = VolumeMath.getMaxMediaStep(audioManager)
                         val cur = VolumeMath.getCurrentMediaStep(audioManager)
+                        visualView?.clearLandscapePreviewFlag()
                         visualView?.showCapsuleFromIdle(VolumeMath.stepToRatio(cur, maxV), fromVolumeKey = false)
                     }
                     ACTION_PREVIEW_SLIM -> {
                         ensureWindowsAttached()
                         val maxV = VolumeMath.getMaxMediaStep(audioManager)
                         val cur = VolumeMath.getCurrentMediaStep(audioManager)
+                        visualView?.clearLandscapePreviewFlag()
                         visualView?.showSlimDirectly(VolumeMath.stepToRatio(cur, maxV), fromVolumeKey = false)
+                    }
+                    ACTION_PREVIEW_LANDSCAPE -> {
+                        ensureWindowsAttached()
+                        val maxV = VolumeMath.getMaxMediaStep(audioManager)
+                        val cur = VolumeMath.getCurrentMediaStep(audioManager)
+                        visualView?.showLandscapeStrip(VolumeMath.stepToRatio(cur, maxV), fromVolumeKey = false, previewOverride = true)
                     }
                     ACTION_PREVIEW_MENU -> {
                         ensureWindowsAttached()
@@ -2841,12 +3438,18 @@ class VolumeAccessibilityService : AccessibilityService() {
                             val maxV = VolumeMath.getMaxMediaStep(audioManager)
                             val cur = VolumeMath.getCurrentMediaStep(audioManager)
                             lastKnownMediaStep = cur
-                            visualView?.setVolumeExternal(VolumeMath.stepToRatio(cur, maxV))
+                            val ratio = VolumeMath.stepToRatio(cur, maxV)
+                            if (wasHeadsetConnected) {
+                                PrefsStore.saveLastHeadsetRatio(this@VolumeAccessibilityService, ratio)
+                            } else {
+                                PrefsStore.saveLastSpeakerRatio(this@VolumeAccessibilityService, ratio)
+                            }
+                            visualView?.setVolumeExternal(ratio)
                             menuCardContent?.syncMediaFromExternal()
                         }
                     }
                     AudioManager.RINGER_MODE_CHANGED_ACTION -> {
-                        visualView?.invalidate()
+                        visualView?.notifyRingerModeChanged()
                     }
                 }
             }
@@ -2860,17 +3463,33 @@ class VolumeAccessibilityService : AccessibilityService() {
         DiagnosticEngine.safeRunUnit("ServiceInit") {
             windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
             audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             btController = BluetoothOutputController(this)
             eqController = RealEqualizerController()
             cfg = PrefsStore.load(this)
             if (cfg.eqEnabled) eqController.attachAndApply(cfg)
 
             val info = serviceInfo ?: AccessibilityServiceInfo()
+            info.eventTypes = info.eventTypes or AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
             info.flags = info.flags or AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS
             serviceInfo = info
 
             registerReceiversSafe()
+            registerAudioRouteCallbackSafe()
             ensureWindowsAttached()
+        }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        DiagnosticEngine.safeRunUnit("ConfigChange", countRecovery = false) {
+            heldKeyDir = 0
+            mainHandler.removeCallbacks(keyRepeatRunnable)
+            mainHandler.removeCallbacks(heldWatchdogRunnable)
+            closeMenuOverlayImmediate()
+            visualView?.clearLandscapePreviewFlag()
+            visualView?.hideImmediately()
+            parkTouchProxy()
         }
     }
 
@@ -2898,12 +3517,58 @@ class VolumeAccessibilityService : AccessibilityService() {
         return if (id > 0) resources.getDimensionPixelSize(id).toFloat() else dp(28f).toFloat()
     }
 
+    private fun registerAudioRouteCallbackSafe() {
+        if (headsetCallbackRegistered) return
+        DiagnosticEngine.safeRunUnit("AudioRoute", countRecovery = false) {
+            wasHeadsetConnected = btController.isAnyHeadsetConnected()
+            headsetCallbackInitialized = true
+            audioManager.registerAudioDeviceCallback(audioDeviceCallback, mainHandler)
+            headsetCallbackRegistered = true
+        }
+    }
+
+    private fun handleAudioRouteChanged() {
+        if (!headsetCallbackInitialized || !::audioManager.isInitialized) return
+        val nowConnected = btController.isAnyHeadsetConnected()
+        if (nowConnected == wasHeadsetConnected) return
+
+        val prevConnected = wasHeadsetConnected
+        wasHeadsetConnected = nowConnected
+        if (!cfg.btVolumeMemoryEnabled) return
+
+        DiagnosticEngine.safeRunUnit("AudioRoute", countRecovery = false) {
+            if (!prevConnected && nowConnected) {
+                // Hoparlör → Kulaklık geçişi: güvenli kulaklık seviyesine çek
+                val curMax = VolumeMath.getMaxMediaStep(audioManager)
+                val curStep = VolumeMath.getCurrentMediaStep(audioManager)
+                PrefsStore.saveLastSpeakerRatio(this, VolumeMath.stepToRatio(curStep, curMax))
+                mainHandler.postDelayed({
+                    val targetRatio = cfg.headsetSafeVolumeRatio.coerceIn(0.10f, 1f)
+                    val res = VolumeMath.applyMediaRatio(audioManager, targetRatio, -1)
+                    lastKnownMediaStep = res.step
+                    visualView?.setVolumeExternal(res.appliedRatio)
+                    menuCardContent?.syncMediaFromExternal()
+                }, 260L)
+            } else if (prevConnected && !nowConnected) {
+                // Kulaklık → Hoparlör geçişi: önceki hoparlör seviyesine geri dön
+                mainHandler.postDelayed({
+                    val restoreRatio = PrefsStore.loadLastSpeakerRatio(this, 0.35f)
+                    val res = VolumeMath.applyMediaRatio(audioManager, restoreRatio, -1)
+                    lastKnownMediaStep = res.step
+                    visualView?.setVolumeExternal(res.appliedRatio)
+                    menuCardContent?.syncMediaFromExternal()
+                }, 220L)
+            }
+        }
+    }
+
     private fun registerReceiversSafe() {
         if (receiversRegistered) return
         val localFilter = IntentFilter().apply {
             addAction(PrefsStore.ACTION_PREFS_UPDATED)
             addAction(ACTION_PREVIEW_CAPSULE)
             addAction(ACTION_PREVIEW_SLIM)
+            addAction(ACTION_PREVIEW_LANDSCAPE)
             addAction(ACTION_PREVIEW_MENU)
         }
         val sysFilter = IntentFilter().apply {
@@ -2923,12 +3588,11 @@ class VolumeAccessibilityService : AccessibilityService() {
     }
 
     private fun ensureWindowsAttached() {
-        // 1. Kalıcı görsel katman (bir kez takılır, sökülmez!)
         if (!visualAttached) {
             DiagnosticEngine.safeRunUnit("VisualWindow") {
                 val view = visualView ?: VolumeOverlayView(this, object : VolumeOverlayView.Callbacks {
-                    override fun onPhaseChanged(phase: OverlayPhase, baseRect: RectF, cardRect: RectF) {
-                        updateTouchProxyForPhase(phase, baseRect)
+                    override fun onPhaseChanged(phase: OverlayPhase, baseRect: RectF, cardRect: RectF, isLandscape: Boolean) {
+                        updateTouchProxyForPhase(phase, baseRect, isLandscape)
                     }
 
                     override fun onOverlayFullyHidden() {
@@ -2973,7 +3637,6 @@ class VolumeAccessibilityService : AccessibilityService() {
             }
         }
 
-        // 2. Birebir sıkı hitbox dokunma katmanı
         if (!touchProxyAttached) {
             DiagnosticEngine.safeRunUnit("TouchProxy") {
                 val proxy = touchProxyView ?: View(this).apply {
@@ -3019,7 +3682,7 @@ class VolumeAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun updateTouchProxyForPhase(phase: OverlayPhase, baseRect: RectF) {
+    private fun updateTouchProxyForPhase(phase: OverlayPhase, baseRect: RectF, isLandscape: Boolean) {
         val proxy = touchProxyView ?: return
         val lp = touchProxyParams ?: return
         if (!touchProxyAttached) return
@@ -3027,21 +3690,52 @@ class VolumeAccessibilityService : AccessibilityService() {
             parkTouchProxy()
             return
         }
-        // SIKI HİTBOKS: İnce şeritken yalnızca şerit genişliği (+10dp konfor) kadar alan dokunulabilir!
-        val padX = if (phase == OverlayPhase.SLIM_ACTIVE) dp(5f) else dp(6f)
-        val padY = if (phase == OverlayPhase.SLIM_ACTIVE) dp(4f) else dp(6f)
+
+        val padX = if (isLandscape) dp(6f) else if (phase == OverlayPhase.SLIM_ACTIVE) dp(5f) else dp(6f)
+        val padY = if (isLandscape) dp(10f) else if (phase == OverlayPhase.SLIM_ACTIVE) dp(4f) else dp(6f)
         val w = (baseRect.width() + padX * 2).roundToInt().coerceAtLeast(dp(20f))
-        val h = (baseRect.height() + padY * 2).roundToInt().coerceAtLeast(dp(80f))
+        val h = (baseRect.height() + padY * 2).roundToInt().coerceAtLeast(dp(28f))
+
+        var flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+        if (cfg.outsideTouchDismissEnabled) {
+            flags = flags or WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
+        }
+
         DiagnosticEngine.safeRunUnit("TouchProxy", countRecovery = false) {
             lp.width = w
             lp.height = h
             lp.x = (baseRect.left - padX).roundToInt().coerceAtLeast(0)
             lp.y = (baseRect.top - padY).roundToInt().coerceAtLeast(0)
-            lp.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+            lp.flags = flags
             windowManager.updateViewLayout(proxy, lp)
         }
+    }
+
+    private fun cycleRingerModeFromIconTap(view: View) {
+        val curMode = DiagnosticEngine.safeRun("AudioBridge", AudioManager.RINGER_MODE_NORMAL, countRecovery = false) {
+            audioManager.ringerMode
+        }
+        val nextMode = when (curMode) {
+            AudioManager.RINGER_MODE_NORMAL -> AudioManager.RINGER_MODE_VIBRATE
+            AudioManager.RINGER_MODE_VIBRATE -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !notificationManager.isNotificationPolicyAccessGranted) {
+                    Toast.makeText(this, "Sessiz mod için Rahatsız Etmeyin izni gerekli", Toast.LENGTH_SHORT).show()
+                    SystemShortcuts.openDndAccessSettings(this)
+                    AudioManager.RINGER_MODE_NORMAL
+                } else {
+                    AudioManager.RINGER_MODE_SILENT
+                }
+            }
+            else -> AudioManager.RINGER_MODE_NORMAL
+        }
+        DiagnosticEngine.safeRunUnit("AudioBridge", countRecovery = false) {
+            audioManager.ringerMode = nextMode
+        }
+        HapticHelper.tick(this, view, strong = true)
+        visualView?.notifyRingerModeChanged()
+        visualView?.resetIdleTimerNow()
     }
 
     private fun handleProxyTouch(view: View, event: MotionEvent): Boolean {
@@ -3050,6 +3744,17 @@ class VolumeAccessibilityService : AccessibilityService() {
         if (ph != OverlayPhase.CAPSULE_IDLE && ph != OverlayPhase.SLIM_ACTIVE && ph != OverlayPhase.ENTERING) {
             return false
         }
+
+        // Ekranın başka bir yerine dokunulduğunda (arkadaki uygulamayı engellemeden!) yumuşak kapanış
+        if (event.actionMasked == MotionEvent.ACTION_OUTSIDE) {
+            if (cfg.outsideTouchDismissEnabled && !draggingBar) {
+                mainHandler.removeCallbacks(longPressRunnable)
+                overlay.beginExit()
+            }
+            return false
+        }
+
+        val land = overlay.isLandscapeActive()
         return DiagnosticEngine.safeRun("OverlayTouch", false, countRecovery = false) {
             val dmH = max(resources.displayMetrics.heightPixels.toFloat(), 1f)
             when (event.actionMasked) {
@@ -3057,12 +3762,15 @@ class VolumeAccessibilityService : AccessibilityService() {
                     mainHandler.removeCallbacks(longPressRunnable)
                     downRawX = event.rawX
                     downRawY = event.rawY
-                    lastMoveRawY = event.rawY
+                    lastMovePrimary = if (land) event.rawX else event.rawY
                     movedBeyondSlop = false
                     longPressFired = false
                     draggingBar = true
+                    lastMagneticZone = 0
                     overlay.setTouchDragging(true, (event.rawY / dmH).coerceIn(0.18f, 0.82f))
-                    if (ph == OverlayPhase.CAPSULE_IDLE || ph == OverlayPhase.ENTERING) {
+
+                    // Dikeyde kapsül / yatayda ince şerit basılı tutulunca doğrudan gelişmiş menüye büyür
+                    if (ph == OverlayPhase.CAPSULE_IDLE || ph == OverlayPhase.ENTERING || (land && ph == OverlayPhase.SLIM_ACTIVE)) {
                         mainHandler.postDelayed(longPressRunnable, longPressTimeoutMs)
                     }
                     true
@@ -3076,15 +3784,39 @@ class VolumeAccessibilityService : AccessibilityService() {
                         mainHandler.removeCallbacks(longPressRunnable)
                     }
                     if (movedBeyondSlop) {
-                        val deltaY = lastMoveRawY - event.rawY // Yukarı = pozitif
-                        lastMoveRawY = event.rawY
                         val barRef = overlay.getCurrentBaseBarRect()
-                        val rawRatio = (1f - ((event.rawY - barRef.top) / max(barRef.height(), 60f))).coerceIn(0f, 1f)
+                        val deltaPrimary: Float
+                        var rawRatio: Float
+                        if (land) {
+                            deltaPrimary = event.rawX - lastMovePrimary
+                            lastMovePrimary = event.rawX
+                            rawRatio = ((event.rawX - barRef.left) / max(barRef.width(), 80f)).coerceIn(0f, 1f)
+                        } else {
+                            deltaPrimary = lastMovePrimary - event.rawY
+                            lastMovePrimary = event.rawY
+                            rawRatio = (1f - ((event.rawY - barRef.top) / max(barRef.height(), 60f))).coerceIn(0f, 1f)
+                        }
+
+                        // Manyetik %0 / %100 uç tutunma
+                        if (cfg.magneticSnapEnabled) {
+                            val newZone = when {
+                                rawRatio <= 0.045f -> -1
+                                rawRatio >= 0.955f -> 1
+                                else -> 0
+                            }
+                            if (newZone == -1) rawRatio = 0f
+                            if (newZone == 1) rawRatio = 1f
+                            if (newZone != 0 && newZone != lastMagneticZone) {
+                                HapticHelper.tick(this, view, strong = true)
+                                overlay.triggerMagneticSnapPulse(atMax = newZone == 1)
+                            }
+                            lastMagneticZone = newZone
+                        }
 
                         val res = VolumeMath.applyMediaRatio(audioManager, rawRatio, lastKnownMediaStep)
                         lastKnownMediaStep = res.step
                         overlay.setTouchDragging(true, (event.rawY / dmH).coerceIn(0.18f, 0.82f))
-                        overlay.applyDragRatio(rawRatio, deltaY)
+                        overlay.applyDragRatio(rawRatio, deltaPrimary)
                         menuCardContent?.syncMediaFromExternal()
 
                         if (cfg.hapticTickEnabled && res.step != lastTickHapticStep) {
@@ -3098,11 +3830,24 @@ class VolumeAccessibilityService : AccessibilityService() {
                     mainHandler.removeCallbacks(longPressRunnable)
                     val wasTap = !movedBeyondSlop && !longPressFired && event.actionMasked == MotionEvent.ACTION_UP
                     draggingBar = false
+                    lastMagneticZone = 0
                     overlay.setTouchDragging(false)
-                    if (wasTap && overlay.phase == OverlayPhase.SLIM_ACTIVE) {
-                        val maxV = VolumeMath.getMaxMediaStep(audioManager)
-                        val cur = VolumeMath.getCurrentMediaStep(audioManager)
-                        overlay.showCapsuleFromIdle(VolumeMath.stepToRatio(cur, maxV), fromVolumeKey = false)
+
+                    if (wasTap) {
+                        if (land) {
+                            // KURAL: Yatay şeride kısa tıklandığında ASLA kapsüle dönüşmez!
+                            overlay.resetIdleTimerNow()
+                        } else if (overlay.phase == OverlayPhase.SLIM_ACTIVE) {
+                            val maxV = VolumeMath.getMaxMediaStep(audioManager)
+                            val cur = VolumeMath.getCurrentMediaStep(audioManager)
+                            overlay.showCapsuleFromIdle(VolumeMath.stepToRatio(cur, maxV), fromVolumeKey = false)
+                        } else if (cfg.singleTapIconCycleMode && overlay.phase == OverlayPhase.CAPSULE_IDLE) {
+                            // Alttaki hoparlör ikonuna kısa tık -> Sesli / Titreşim / Sessiz
+                            val barRef = overlay.getCurrentBaseBarRect()
+                            if (event.rawY >= barRef.bottom - barRef.width() * 1.15f) {
+                                cycleRingerModeFromIconTap(view)
+                            }
+                        }
                     }
                     true
                 }
@@ -3152,7 +3897,7 @@ class VolumeAccessibilityService : AccessibilityService() {
 
             val lp = FrameLayout.LayoutParams(
                 cardRect.width().roundToInt().coerceAtLeast(dp(240f)),
-                cardRect.height().roundToInt().coerceAtLeast(dp(260f))
+                cardRect.height().roundToInt().coerceAtLeast(dp(210f))
             ).apply {
                 gravity = Gravity.TOP or Gravity.START
                 leftMargin = cardRect.left.roundToInt().coerceAtLeast(0)
@@ -3196,6 +3941,34 @@ class VolumeAccessibilityService : AccessibilityService() {
         if (!cfg.eqEnabled) eqController.release()
     }
 
+    private fun isPassThroughApp(pkg: String): Boolean {
+        if (!cfg.appPassThroughEnabled || pkg.isBlank()) return false
+        return cfg.passThroughPackages.any { it.trim().equals(pkg, ignoreCase = true) }
+    }
+
+    private fun showVisualSyncedForVolumeKey(isUp: Boolean, estimatedRatio: Float, isFirstPress: Boolean) {
+        ensureWindowsAttached()
+        val v = visualView ?: return
+        if (v.phase == OverlayPhase.EXPANDED_MENU) {
+            menuCardContent?.syncMediaFromExternal()
+            return
+        }
+        if (v.isLandscapeActive()) {
+            v.showLandscapeStrip(estimatedRatio, fromVolumeKey = true, keyIsUp = isUp, previewOverride = false)
+            return
+        }
+        if (isFirstPress) {
+            when (v.phase) {
+                OverlayPhase.HIDDEN, OverlayPhase.EXITING -> v.showCapsuleFromIdle(estimatedRatio, fromVolumeKey = true, keyIsUp = isUp)
+                OverlayPhase.CAPSULE_IDLE, OverlayPhase.ENTERING, OverlayPhase.SLIM_ACTIVE ->
+                    v.showSlimDirectly(estimatedRatio, fromVolumeKey = true, keyIsUp = isUp)
+                OverlayPhase.EXPANDED_MENU -> Unit
+            }
+        } else {
+            v.pulseVolumeKeyStep(estimatedRatio, isUp)
+        }
+    }
+
     private fun performVolumeKeyStep(isUp: Boolean, isFirstPress: Boolean) {
         val dir = if (isUp) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER
         val maxV = VolumeMath.getMaxMediaStep(audioManager)
@@ -3206,30 +3979,7 @@ class VolumeAccessibilityService : AccessibilityService() {
         }
         lastKnownMediaStep = nextStep
         val ratio = VolumeMath.stepToRatio(nextStep, maxV)
-
-        ensureWindowsAttached()
-        val v = visualView ?: return
-        if (v.phase == OverlayPhase.EXPANDED_MENU) {
-            menuCardContent?.syncMediaFromExternal()
-            return
-        }
-
-        if (isFirstPress) {
-            when (v.phase) {
-                OverlayPhase.HIDDEN, OverlayPhase.EXITING -> {
-                    v.showCapsuleFromIdle(ratio, fromVolumeKey = true, keyIsUp = isUp)
-                }
-                OverlayPhase.CAPSULE_IDLE, OverlayPhase.ENTERING -> {
-                    v.showSlimDirectly(ratio, fromVolumeKey = true, keyIsUp = isUp)
-                }
-                OverlayPhase.SLIM_ACTIVE -> {
-                    v.showSlimDirectly(ratio, fromVolumeKey = true, keyIsUp = isUp)
-                }
-                OverlayPhase.EXPANDED_MENU -> Unit
-            }
-        } else {
-            v.pulseVolumeKeyStep(ratio, isUp)
-        }
+        showVisualSyncedForVolumeKey(isUp, ratio, isFirstPress)
     }
 
     override fun onKeyEvent(event: KeyEvent): Boolean {
@@ -3243,19 +3993,46 @@ class VolumeAccessibilityService : AccessibilityService() {
             val isUp = code == KeyEvent.KEYCODE_VOLUME_UP
             when (event.action) {
                 KeyEvent.ACTION_DOWN -> {
+                    // Instagram / TikTok / X Reels sessizden çıkma uyumluluğu:
+                    // Ses Açma olayı sisteme ve uygulamaya geçirilir, çift adım artırılmaz!
+                    if (isUp && isPassThroughApp(currentForegroundPackage)) {
+                        if (event.repeatCount == 0) {
+                            passThroughKeyDownActive = true
+                            val maxV = VolumeMath.getMaxMediaStep(audioManager)
+                            val cur = VolumeMath.getCurrentMediaStep(audioManager)
+                            val estRatio = VolumeMath.stepToRatio((cur + 1).coerceIn(0, maxV), maxV)
+                            showVisualSyncedForVolumeKey(isUp = true, estimatedRatio = estRatio, isFirstPress = true)
+                            mainHandler.postDelayed({
+                                val realMax = VolumeMath.getMaxMediaStep(audioManager)
+                                val realCur = VolumeMath.getCurrentMediaStep(audioManager)
+                                lastKnownMediaStep = realCur
+                                visualView?.setVolumeExternal(VolumeMath.stepToRatio(realCur, realMax))
+                            }, 45L)
+                        }
+                        return@safeRun false
+                    }
+
                     if (event.repeatCount == 0) {
                         mainHandler.removeCallbacks(keyRepeatRunnable)
+                        mainHandler.removeCallbacks(heldWatchdogRunnable)
                         heldKeyDir = if (isUp) 1 else -1
                         holdStartedMs = SystemClock.uptimeMillis()
                         performVolumeKeyStep(isUp = isUp, isFirstPress = true)
-                        // Basılı tutulduğunda 300 ms sonra akıcı sürekli artış/azalış
-                        mainHandler.postDelayed(keyRepeatRunnable, 300L)
+                        // Yumuşak kademeli tekrar: ilk 420 ms sonra başlar, asla taramalı tüfek gibi fırlamaz
+                        mainHandler.postDelayed(keyRepeatRunnable, 420L)
+                        mainHandler.postDelayed(heldWatchdogRunnable, 560L)
                     }
                     true
                 }
                 KeyEvent.ACTION_UP -> {
+                    if (isUp && passThroughKeyDownActive) {
+                        passThroughKeyDownActive = false
+                        visualView?.onVolumeKeyReleased()
+                        return@safeRun false
+                    }
                     heldKeyDir = 0
                     mainHandler.removeCallbacks(keyRepeatRunnable)
+                    mainHandler.removeCallbacks(heldWatchdogRunnable)
                     visualView?.onVolumeKeyReleased()
                     true
                 }
@@ -3265,12 +4042,19 @@ class VolumeAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // Sistem ağacını taramadan sıfır yükle çalışır.
+        if (event == null || event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
+        val pkg = event.packageName?.toString()?.trim().orEmpty()
+        if (pkg.isEmpty() || pkg == packageName || pkg == "android" || pkg == "com.android.systemui") return
+        val low = pkg.lowercase(Locale.US)
+        if (low.contains("inputmethod") || low.contains("honeyboard") || low.contains("gboard")) return
+        currentForegroundPackage = pkg
     }
 
     override fun onInterrupt() {
         heldKeyDir = 0
+        passThroughKeyDownActive = false
         mainHandler.removeCallbacks(keyRepeatRunnable)
+        mainHandler.removeCallbacks(heldWatchdogRunnable)
         mainHandler.removeCallbacks(longPressRunnable)
         closeMenuOverlayImmediate()
         visualView?.hideImmediately()
@@ -3279,9 +4063,15 @@ class VolumeAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         heldKeyDir = 0
+        passThroughKeyDownActive = false
         mainHandler.removeCallbacks(keyRepeatRunnable)
+        mainHandler.removeCallbacks(heldWatchdogRunnable)
         mainHandler.removeCallbacks(longPressRunnable)
         DiagnosticEngine.safeRunUnit("ServiceDestroy", countRecovery = false) {
+            if (headsetCallbackRegistered) {
+                audioManager.unregisterAudioDeviceCallback(audioDeviceCallback)
+                headsetCallbackRegistered = false
+            }
             if (receiversRegistered) {
                 unregisterReceiver(systemReceiver)
                 receiversRegistered = false
@@ -3306,7 +4096,7 @@ class VolumeAccessibilityService : AccessibilityService() {
 }
 
 // ============================================================================
-// 9. CANLI ÖNİZLEME (ÜÇ MOD + SİMSİYAH DAMLA ÖRNEĞİ)
+// 9. CANLI ÖNİZLEME (ÜÇ MOD + GECE MODU + SİMSİYAH DAMLA)
 // ============================================================================
 
 class BarPreviewView(context: Context) : View(context) {
@@ -3334,6 +4124,7 @@ class BarPreviewView(context: Context) : View(context) {
         canvas.drawRoundRect(0f, 0f, w, h, 18f * density, 18f * density, bgPaint)
 
         val highQ = cfg.renderMode == RenderMode.HIGH_QUALITY_GLASS && !DiagnosticEngine.isSafeFallbackActive()
+        val dimFactor = NightModeHelper.resolveDimFactor(cfg)
         val bw = 44f * density
         val bh = (h * 0.76f).coerceAtMost(124f * density)
         val gap = 20f * density
@@ -3354,10 +4145,14 @@ class BarPreviewView(context: Context) : View(context) {
         ).forEachIndexed { idx, (ratio, mode, iconCol) ->
             val left = startX + idx * (bw + gap)
             rect.set(left, top, left + bw, top + bh)
-            renderer.drawLiquidGlassBar(canvas, rect, min(bw, bh) * cfg.cornerRadiusRatio, ratio, cfg, 1f, 0.45f, highQ)
+            renderer.drawLiquidGlassBar(
+                canvas, rect, min(bw, bh) * cfg.cornerRadiusRatio, ratio, cfg, 1f, 0.45f, highQ,
+                drawFill = true, horizontal = false, dimFactor = dimFactor
+            )
+            val finalIconCol = if (dimFactor < 0.99f) ColorHelper.blend(Color.BLACK, iconCol, dimFactor) else iconCol
             renderer.drawSoftSpeakerIcon(
                 canvas, rect.centerX(), rect.bottom - bw * 0.46f,
-                bw * 0.42f, ratio, mode, iconCol, 1f
+                bw * 0.42f, ratio, mode, finalIconCol, 1f
             )
         }
     }
@@ -3384,7 +4179,6 @@ class MainActivity : Activity() {
     private var previewView: BarPreviewView? = null
     private var tempEqController: RealEqualizerController? = null
 
-    // Kullanıcının isterse açabileceği gelişmiş bölümler (ekran sade kalsın diye kapalı başlar)
     private var showAdvancedSizes = false
     private var showAdvancedPhysics = false
     private var showEqDetails = false
@@ -3451,7 +4245,7 @@ class MainActivity : Activity() {
             typeface = Typeface.DEFAULT_BOLD
         })
         box.addView(TextView(this).apply {
-            text = "Bir açılış sorunu yakalandı. Ayarları sıfırlayabilir veya destek raporunu kopyalayabilirsin."
+            text = "Bir açılış sorunu yakalandı (${t.javaClass.simpleName}). Ayarları sıfırlayabilir veya destek raporunu kopyalayabilirsin."
             setTextColor(textSecondary)
             setPadding(0, dp(10f), 0, dp(18f))
         })
@@ -3472,7 +4266,6 @@ class MainActivity : Activity() {
             setBackgroundColor(bgColor)
         }
 
-        // Durum çubuğu ve kamera deliği çakışmasını tamamen önleyen güvenli üst boşluk!
         val fallbackTop = resources.getIdentifier("status_bar_height", "dimen", "android").let {
             if (it > 0) resources.getDimensionPixelSize(it) else dp(32f)
         }
@@ -3492,7 +4285,6 @@ class MainActivity : Activity() {
             insets
         }
 
-        // Sade üst başlık
         val topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -3513,7 +4305,8 @@ class MainActivity : Activity() {
             setTextColor(textSecondary)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
         })
-        val testBtn = TextView(this).apply {
+        topBar.addView(titleCol)
+        topBar.addView(TextView(this).apply {
             text = "Test Et"
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
@@ -3521,12 +4314,9 @@ class MainActivity : Activity() {
             setPadding(dp(15f), dp(9f), dp(15f), dp(9f))
             background = cardBg(accentBlue, Color.rgb(74, 168, 255), 14f)
             setOnClickListener { sendServiceAction(VolumeAccessibilityService.ACTION_PREVIEW_CAPSULE) }
-        }
-        topBar.addView(titleCol)
-        topBar.addView(testBtn)
+        })
         rootContainer.addView(topBar)
 
-        // Ana kaydırılabilir alan
         val scroll = ScrollView(this).apply {
             isVerticalScrollBarEnabled = false
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
@@ -3538,12 +4328,10 @@ class MainActivity : Activity() {
         scroll.addView(contentHost)
         rootContainer.addView(scroll)
 
-        // Alt 4 sekmeli modern navigasyon çubuğu (hiçbir yazı kesilmez!)
-        val navDivider = View(this).apply {
+        rootContainer.addView(View(this).apply {
             setBackgroundColor(cardStroke)
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1f))
-        }
-        rootContainer.addView(navDivider)
+        })
 
         bottomNavHost = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -3562,7 +4350,7 @@ class MainActivity : Activity() {
         val tabs = listOf("Başlangıç", "Tasarım", "Hareket", "Ayarlar")
         tabs.forEachIndexed { idx, label ->
             val active = idx == activeTab
-            val btn = TextView(this).apply {
+            bottomNavHost.addView(TextView(this).apply {
                 text = label
                 gravity = Gravity.CENTER
                 setTextColor(if (active) Color.WHITE else textSecondary)
@@ -3580,8 +4368,7 @@ class MainActivity : Activity() {
                     renderBottomNav()
                     renderActiveTab()
                 }
-            }
-            bottomNavHost.addView(btn)
+            })
         }
     }
 
@@ -3601,8 +4388,6 @@ class MainActivity : Activity() {
             3 -> buildSettingsTab()
         }
     }
-
-    // ---- ORTAK MODERN KART VE KONTROL YARDIMCILARI ----
 
     private fun addCard(title: String, desc: String? = null): LinearLayout {
         val card = LinearLayout(this).apply {
@@ -3689,11 +4474,8 @@ class MainActivity : Activity() {
             setTextColor(textSecondary)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.4f)
         })
-        val sw = ModernSwitchView(this, checked).apply {
-            onCheckedChange = onChange
-        }
         row.addView(col)
-        row.addView(sw)
+        row.addView(ModernSwitchView(this, checked).apply { onCheckedChange = onChange })
         card.addView(row)
     }
 
@@ -3752,11 +4534,11 @@ class MainActivity : Activity() {
         card.addView(wrap)
     }
 
-    // Kesilen yatay çipler yerine 2 sütunlu tertemiz seçim ızgarası!
+    // Nullable güvenli `selected: T?` -> null geçirildiğinde derleme hatası vermez!
     private fun <T> addOptionGrid(
         card: LinearLayout,
         options: List<T>,
-        selected: T,
+        selected: T?,
         labelOf: (T) -> String,
         descOf: (T) -> String,
         onSelect: (T) -> Unit
@@ -3773,7 +4555,7 @@ class MainActivity : Activity() {
                 val idx = i + c
                 if (idx < options.size) {
                     val item = options[idx]
-                    val active = item == selected
+                    val active = selected != null && item == selected
                     val box = LinearLayout(this).apply {
                         orientation = LinearLayout.VERTICAL
                         setPadding(dp(11f), dp(10f), dp(11f), dp(10f))
@@ -3793,13 +4575,13 @@ class MainActivity : Activity() {
                     box.addView(TextView(this).apply {
                         text = labelOf(item)
                         setTextColor(Color.WHITE)
-                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.8f)
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.6f)
                         typeface = Typeface.DEFAULT_BOLD
                     })
                     box.addView(TextView(this).apply {
                         text = descOf(item)
                         setTextColor(if (active) Color.rgb(198, 224, 255) else textSecondary)
-                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.6f)
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
                         setPadding(0, dp(2f), 0, 0)
                     })
                     row.addView(box)
@@ -4016,43 +4798,50 @@ class MainActivity : Activity() {
         val enabled = isAccessibilityServiceEnabled()
         val statusCard = addCard(
             if (enabled) "Servis Aktif ✓" else "Servis Henüz Kapalı",
-            if (enabled) "Ana ekranda ve uygulamalarda ses tuşlarına bastığında anında açılır." else "Fiziksel ses tuşlarını yakalayabilmek için erişilebilirlik iznini açman gerekiyor."
+            if (enabled) "Ana ekranda, oyunlarda ve yatay modda anında açılır." else "Fiziksel ses tuşlarını yakalayabilmek için erişilebilirlik iznini açman gerekiyor."
         )
         if (!enabled) {
             addPrimaryButton(statusCard, "Erişilebilirlik Ayarlarını Aç", Color.rgb(255, 149, 0)) {
                 SystemShortcuts.openAccessibilitySettings(this)
             }
         }
-        val testRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(8f)
-            }
-        }
-        listOf(
+        val testActions = listOf(
             "Kapsül" to VolumeAccessibilityService.ACTION_PREVIEW_CAPSULE,
             "İnce Şerit" to VolumeAccessibilityService.ACTION_PREVIEW_SLIM,
-            "Kompakt Menü" to VolumeAccessibilityService.ACTION_PREVIEW_MENU
-        ).forEachIndexed { idx, (label, act) ->
-            testRow.addView(TextView(this).apply {
-                text = label
-                gravity = Gravity.CENTER
-                setTextColor(Color.WHITE)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.2f)
-                typeface = Typeface.DEFAULT_BOLD
-                setPadding(dp(6f), dp(10f), dp(6f), dp(10f))
-                background = cardBg(Color.rgb(34, 41, 54), Color.rgb(58, 70, 90), 12f)
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    if (idx > 0) leftMargin = dp(7f)
+            "Kompakt Menü" to VolumeAccessibilityService.ACTION_PREVIEW_MENU,
+            "Yatay Şerit" to VolumeAccessibilityService.ACTION_PREVIEW_LANDSCAPE
+        )
+        var r = 0
+        while (r < testActions.size) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = dp(8f)
                 }
-                setOnClickListener { sendServiceAction(act) }
-            })
+            }
+            for (c in 0..1) {
+                val (label, act) = testActions[r + c]
+                row.addView(TextView(this).apply {
+                    text = label
+                    gravity = Gravity.CENTER
+                    setTextColor(Color.WHITE)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.2f)
+                    typeface = Typeface.DEFAULT_BOLD
+                    setPadding(dp(6f), dp(10f), dp(6f), dp(10f))
+                    background = cardBg(Color.rgb(34, 41, 54), Color.rgb(58, 70, 90), 12f)
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        if (c == 1) leftMargin = dp(7f)
+                    }
+                    setOnClickListener { sendServiceAction(act) }
+                })
+            }
+            statusCard.addView(row)
+            r += 2
         }
-        statusCard.addView(testRow)
 
         val previewCard = addCard(
             "Canlı Önizleme",
-            "Siyah damla, cam görünümü ve mod renkleri anında yansır."
+            "Siyah damla, mod renkleri ve gece kısma anında yansır."
         )
         val pv = BarPreviewView(this).apply {
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(152f))
@@ -4068,7 +4857,7 @@ class MainActivity : Activity() {
         addOptionGrid(
             presetsCard,
             VisualThemePreset.values().toList(),
-            VisualThemePreset.IOS_GLASS,
+            null,
             { it.label },
             { it.desc }
         ) { chosen ->
@@ -4143,14 +4932,35 @@ class MainActivity : Activity() {
             renderActiveTab()
         }
 
-        val glassCard = addCard("Cam Görünümü", "Ana ekranda kaybolmayı önleyen kararlı buzlu cam katmanı.")
-        addSliderRow(glassCard, "Buzlu Cam Yoğunluğu", "Yumuşak mat cam dokusu.", cfg.glassFrostedIntensity, 0f, 0.90f, { "%${(it * 100).roundToInt()}" }) {
+        val nightActiveText = if (NightModeHelper.isNightActive(cfg)) "Şu an aktif" else "Saat aralığı dışında"
+        val nightCard = addCard(
+            "Gece Modu (İsteğe Bağlı)",
+            "Seçili saatlerde dolgu ve kenar ışığı göz almamak için yumuşar ($nightActiveText)."
+        )
+        addSwitchRow(nightCard, "Otomatik Gece Kısma", "Varsayılan kapalıdır; karanlıkta açabilirsin.", cfg.nightModeEnabled) {
+            updateCfg(cfg.copy(nightModeEnabled = it), immediate = true)
+            renderActiveTab()
+        }
+        if (cfg.nightModeEnabled) {
+            addSliderRow(nightCard, "Başlangıç Saati", "Gece kısmanın başlayacağı saat.", cfg.nightStartHour.toFloat(), 0f, 23f, { String.format(Locale.US, "%02d:00", it.roundToInt()) }) {
+                updateCfg(cfg.copy(nightStartHour = it.roundToInt()))
+            }
+            addSliderRow(nightCard, "Bitiş Saati", "Normal parlaklığa döneceği saat.", cfg.nightEndHour.toFloat(), 0f, 23f, { String.format(Locale.US, "%02d:00", it.roundToInt()) }) {
+                updateCfg(cfg.copy(nightEndHour = it.roundToInt()))
+            }
+            addSliderRow(nightCard, "Parlaklık Seviyesi", "Düşük değer daha mat ve sakin görünür.", cfg.nightDimFactor, 0.35f, 0.90f, { "%${(it * 100).roundToInt()}" }) {
+                updateCfg(cfg.copy(nightDimFactor = it))
+            }
+        }
+
+        val glassCard = addCard("Cam Görünümü", "Düşük yükle çalışan yumuşak cam katmanları.")
+        addSliderRow(glassCard, "Buzlu Doku Yoğunluğu", "Yumuşak mat yüzey dokusu.", cfg.glassFrostedIntensity, 0f, 0.90f, { "%${(it * 100).roundToInt()}" }) {
             updateCfg(cfg.copy(glassFrostedIntensity = it))
         }
         addSliderRow(glassCard, "Kenar Işığı", "Cam çerçevesindeki ince parlaklık.", cfg.blurEdgeHighlight, 0f, 1f, { "%${(it * 100).roundToInt()}" }) {
             updateCfg(cfg.copy(blurEdgeHighlight = it))
         }
-        addSliderRow(glassCard, "İnce Cam Dokusu", "Hafif kumlu yüzey efekti.", cfg.glassGrainIntensity, 0f, 0.35f, { "%${(it * 100).roundToInt()}" }) {
+        addSliderRow(glassCard, "İnce Kum Dokusu", "Hafif yüzey gren efekti.", cfg.glassGrainIntensity, 0f, 0.35f, { "%${(it * 100).roundToInt()}" }) {
             updateCfg(cfg.copy(glassGrainIntensity = it))
         }
         addSwitchRow(glassCard, "Kayan Işık Yansıması", "Ses değişirken cam üzerinde hafif parlama gezer.", cfg.glassSheenEnabled) {
@@ -4164,7 +4974,7 @@ class MainActivity : Activity() {
         }
 
         val sizeCard = addCard("Detaylı Ölçüler")
-        addSecondaryButton(sizeCard, if (showAdvancedSizes) "Ölçü Ayarlarını Gizle ▲" else "Kapsül & Şerit Boyutlarını Özelleştir ▼") {
+        addSecondaryButton(sizeCard, if (showAdvancedSizes) "Ölçü Ayarlarını Gizle ▲" else "Kapsül, İnce Şerit & Yatay Boyutları Göster ▼") {
             showAdvancedSizes = !showAdvancedSizes
             renderActiveTab()
         }
@@ -4178,8 +4988,14 @@ class MainActivity : Activity() {
             addSliderRow(sizeCard, "İnce Şerit Genişliği", "Sadece bu dar alan tıklanabilir olur.", cfg.slimWidthDp, 8f, 22f, { "${it.roundToInt()} dp" }) {
                 updateCfg(cfg.copy(slimWidthDp = it))
             }
-            addSliderRow(sizeCard, "İnce Şerit Yüksekliği", "İnce bar boyu.", cfg.slimHeightDp, 144f, 260f, { "${it.roundToInt()} dp" }) {
+            addSliderRow(sizeCard, "İnce Şerit Yüksekliği", "Dikey ince bar boyu.", cfg.slimHeightDp, 144f, 260f, { "${it.roundToInt()} dp" }) {
                 updateCfg(cfg.copy(slimHeightDp = it))
+            }
+            addSliderRow(sizeCard, "Yatay Şerit Uzunluğu", "Oyun ve videoda üst ortada çıkan yatay çizgi.", cfg.landscapeWidthDp, 128f, 280f, { "${it.roundToInt()} dp" }) {
+                updateCfg(cfg.copy(landscapeWidthDp = it))
+            }
+            addSliderRow(sizeCard, "Yatay Şerit Kalınlığı", "Üst yatay çizgi kalınlığı.", cfg.landscapeHeightDp, 8f, 18f, { "${it.roundToInt()} dp" }) {
+                updateCfg(cfg.copy(landscapeHeightDp = it))
             }
         }
     }
@@ -4216,6 +5032,17 @@ class MainActivity : Activity() {
             updateCfg(cfg.copy(exitStyle = it), immediate = true)
         }
 
+        val interactCard = addCard("Dokunuş ve Kapanış Davranışı")
+        addSwitchRow(interactCard, "Manyetik Uç Tutunma (%0 / %100)", "Sürüklerken alt ve üst uçlarda hafif tık diye oturur.", cfg.magneticSnapEnabled) {
+            updateCfg(cfg.copy(magneticSnapEnabled = it))
+        }
+        addSwitchRow(interactCard, "Dışarı Dokununca Kapat", "Ses barı açıkken ekranın başka yerine dokununca kapanır.", cfg.outsideTouchDismissEnabled) {
+            updateCfg(cfg.copy(outsideTouchDismissEnabled = it))
+        }
+        addSwitchRow(interactCard, "İkona Tek Dokunuşla Mod Değiştir", "Kapsüldeki hoparlöre dokununca Sesli/Titreşim/Sessiz döner.", cfg.singleTapIconCycleMode) {
+            updateCfg(cfg.copy(singleTapIconCycleMode = it))
+        }
+
         val dropCard = addCard("Siyah Damla Efekti", "Rengi her zaman simsiyah (#000000) kalır, temayla değişmez.")
         addSwitchRow(dropCard, "Kenar Damlası ve Ters İtme", "Basılı tuttuğunda damla barı kenardan uzaklaştırıp sabit bekler.", cfg.dropsEnabled) {
             updateCfg(cfg.copy(dropsEnabled = it))
@@ -4234,7 +5061,7 @@ class MainActivity : Activity() {
         addSliderRow(timeCard, "Kapsül Kapanma Süresi", "Tuşa basılmazsa ince şeride geçmeden kapanır.", cfg.capsuleIdleTimeoutMs.toFloat(), 700f, 6000f, { "${it.roundToInt()} ms" }) {
             updateCfg(cfg.copy(capsuleIdleTimeoutMs = it.roundToLong()))
         }
-        addSliderRow(timeCard, "İnce Şerit Kapanma Süresi", "İnce şerit boşta kaldığında kapanır.", cfg.slimIdleTimeoutMs.toFloat(), 900f, 7000f, { "${it.roundToInt()} ms" }) {
+        addSliderRow(timeCard, "İnce Şerit Kapanma Süresi", "İnce şerit ve yatay çizgi boşta kaldığında kapanır.", cfg.slimIdleTimeoutMs.toFloat(), 900f, 7000f, { "${it.roundToInt()} ms" }) {
             updateCfg(cfg.copy(slimIdleTimeoutMs = it.roundToLong()))
         }
 
@@ -4276,7 +5103,7 @@ class MainActivity : Activity() {
         val steps = VolumeMath.getMaxMediaStep(am)
         val soundCard = addCard(
             "Hassas Ses ve Kısayollar",
-            "Cihazın şu an $steps medya adımı kullanıyor. Sound Assistant'ta adımı 1 yaparsan çok kısık sesler de hassas açılır."
+            "Cihazın şu an $steps medya adımı kullanıyor. Basılı tutma hızı kademeli ivmeyle dengelidir."
         )
         addSwitchRow(soundCard, "Akıcı Dolgu Takibi", "Adımlar arasında takılmadan yumuşak kayar.", cfg.smoothVisualTracking) {
             updateCfg(cfg.copy(smoothVisualTracking = it))
@@ -4287,6 +5114,40 @@ class MainActivity : Activity() {
         addSecondaryButton(soundCard, "Samsung Sound Assistant'ı Aç") { SystemShortcuts.openSoundAssistant(this) }
         addSecondaryButton(soundCard, "Bluetooth / Ses Çıkış Ayarları") { SystemShortcuts.openBluetoothPanel(this) }
         addSecondaryButton(soundCard, "Samsung Ekolayzır / Dolby Ayarları") { SystemShortcuts.openSamsungEqualizer(this) }
+
+        // Bluetooth / Kablolu kulaklık ses hafızası
+        val btMemCard = addCard(
+            "Kulaklık Ses Hafızası",
+            "Kulaklık (Bluetooth veya kablolu) takınca güvenli seviyeye çeker, çıkarınca hoparlör sesini geri yükler."
+        )
+        addSwitchRow(btMemCard, "Otomatik Kulaklık Seviyesi", "Varsayılan kapalıdır; açtığında ses geçişini korur.", cfg.btVolumeMemoryEnabled) {
+            updateCfg(cfg.copy(btVolumeMemoryEnabled = it), immediate = true)
+            renderActiveTab()
+        }
+        if (cfg.btVolumeMemoryEnabled) {
+            addSliderRow(btMemCard, "Kulaklık Başlangıç Seviyesi", "Kulaklık bağlandığında ayarlanacak seviye.", cfg.headsetSafeVolumeRatio, 0.10f, 1.0f, { "%${(it * 100).roundToInt()}" }) {
+                updateCfg(cfg.copy(headsetSafeVolumeRatio = it))
+            }
+        }
+
+        // Uygulama bazlı ses tuşu geçişi (Instagram Reels sessizden çıkma!)
+        val passCard = addCard(
+            "Uygulama Uyumluluğu (Instagram / TikTok)",
+            "Listelenen uygulamalarda Ses Aç tuşu uygulamaya da iletilir; böylece sessiz başlayan Reels/videolar sesli moda geçer."
+        )
+        addSwitchRow(passCard, "Ses Aç Tuşunu İlet", "Yalnızca listedeki uygulamalar açıkken aktif olur.", cfg.appPassThroughEnabled) {
+            updateCfg(cfg.copy(appPassThroughEnabled = it), immediate = true)
+            renderActiveTab()
+        }
+        passCard.addView(TextView(this).apply {
+            text = "Aktif paketler: ${cfg.passThroughPackages.joinToString(", ").ifEmpty { "Liste boş" }}"
+            setTextColor(textSecondary)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.2f)
+            setPadding(0, dp(4f), 0, dp(4f))
+        })
+        addSecondaryButton(passCard, "Uygulama Listesini Düzenle") {
+            openPassThroughPackagesDialog()
+        }
 
         val eqCard = addCard(
             "Uygulama İçi Ekolayzır (İsteğe Bağlı)",
@@ -4324,7 +5185,7 @@ class MainActivity : Activity() {
         addOptionGrid(perfCard, RenderMode.values().toList(), cfg.renderMode, { it.label }, { it.desc }) { mode ->
             updateCfg(cfg.copy(renderMode = mode), immediate = true)
         }
-        addSwitchRow(perfCard, "Ayar Ekranı Arka Plan Bulanıklığı", "Destekleyen telefonlarda ayar penceresini yumuşatır.", cfg.uiBackdropBlurEnabled) {
+        addSwitchRow(perfCard, "Ayar Ekranı Arka Plan Bulanıklığı", "Destekleyen cihazlarda ayar penceresini yumuşatır.", cfg.uiBackdropBlurEnabled) {
             updateCfg(cfg.copy(uiBackdropBlurEnabled = it), immediate = true)
             applyWindowStyle()
         }
@@ -4359,6 +5220,37 @@ class MainActivity : Activity() {
         addSecondaryButton(backupCard, "Sorun Olursa Destek Raporu Kopyala") {
             copyTextToClipboard("Destek Raporu", DiagnosticEngine.buildReport(this))
         }
+    }
+
+    private fun openPassThroughPackagesDialog() {
+        val input = EditText(this).apply {
+            setText(cfg.passThroughPackages.joinToString("\n"))
+            hint = "Her satıra bir paket adı yaz\nÖrn: com.instagram.android"
+            setTextColor(Color.WHITE)
+            setHintTextColor(textSecondary)
+            minLines = 6
+            setPadding(dp(12f), dp(12f), dp(12f), dp(12f))
+            background = cardBg(Color.rgb(20, 24, 32), Color.rgb(66, 78, 98), 12f)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Uyumlu Uygulama Paketleri")
+            .setView(input)
+            .setNeutralButton("Varsayılan") { _, _ ->
+                updateCfg(cfg.copy(passThroughPackages = PrefsConfig.DEFAULT_PASSTHROUGH_PACKAGES), immediate = true)
+                renderActiveTab()
+            }
+            .setPositiveButton("Kaydet") { _, _ ->
+                val list = input.text?.toString().orEmpty()
+                    .lineSequence()
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                    .distinct()
+                    .toList()
+                updateCfg(cfg.copy(passThroughPackages = list), immediate = true)
+                renderActiveTab()
+            }
+            .setNegativeButton("İptal", null)
+            .show()
     }
 
     private fun openJsonImportDialog() {
