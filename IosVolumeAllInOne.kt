@@ -3364,9 +3364,9 @@ class VolumeAccessibilityService : AccessibilityService() {
             mainHandler.postDelayed(heldWatchdogRunnable, 600L)
 
             val baseDelay = when {
-                elapsed < 1000L -> 185L
-                elapsed < 2000L -> 130L
-                else -> 105L
+                elapsed < 1000L -> 100L
+                elapsed < 2000L -> 65L
+                else -> 35L
             }
             val nextDelay = if (stepJump > 1) (baseDelay + 90L).coerceAtMost(340L) else baseDelay
             mainHandler.postDelayed(this, nextDelay)
