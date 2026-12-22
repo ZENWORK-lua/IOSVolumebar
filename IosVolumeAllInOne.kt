@@ -3345,8 +3345,8 @@ class VolumeAccessibilityService : AccessibilityService() {
             mainHandler.removeCallbacks(keyRepeatRunnable)
             visualView?.onVolumeKeyReleased()
         }
-    }
-    private val keyRepeatRunnable: Runnable = object : Runnable {
+    }private
+         private val keyRepeatRunnable: Runnable = object : Runnable {
         override fun run() {
             if (heldKeyDir == 0 || !::audioManager.isInitialized) return
             val elapsed = SystemClock.uptimeMillis() - holdStartedMs
@@ -3355,26 +3355,23 @@ class VolumeAccessibilityService : AccessibilityService() {
                 visualView?.onVolumeKeyReleased()
                 return
             }
+            val beforeStep = VolumeMath.getCurrentMediaStep(audioManager)
             performVolumeKeyStep(isUp = heldKeyDir > 0, isFirstPress = false)
-            mainHandler.removeCallbacks(heldWatchdogRunnable)
-            mainHandler.postDelayed(heldWatchdogRunnable, 500L)
+            val afterStep = VolumeMath.getCurrentMediaStep(audioManager)
+            val stepJump = kotlin.math.abs(afterStep - beforeStep).coerceAtLeast(1)
 
-            val maxV = VolumeMath.getMaxMediaStep(audioManager)
-            val nextDelay = when {
-                maxV <= 15 -> when {
-                    elapsed < 900L -> 155L
-                    elapsed < 1700L -> 120L
-                    else -> 95L
-                }
-                else -> when {
-                    elapsed < 900L -> 140L
-                    elapsed < 1700L -> 112L
-                    else -> 90L
-                }
+            mainHandler.removeCallbacks(heldWatchdogRunnable)
+            mainHandler.postDelayed(heldWatchdogRunnable, 600L)
+
+            val baseDelay = when {
+                elapsed < 1000L -> 240L
+                elapsed < 2000L -> 195L
+                else -> 160L
             }
+            val nextDelay = if (stepJump > 1) (baseDelay + 90L).coerceAtMost(340L) else baseDelay
             mainHandler.postDelayed(this, nextDelay)
         }
-    }
+         }
 
     private val longPressRunnable = Runnable {
         DiagnosticEngine.safeRunUnit("OverlayTouch", countRecovery = false) {
@@ -3996,20 +3993,13 @@ class VolumeAccessibilityService : AccessibilityService() {
                     // Instagram / TikTok / X Reels sessizden çıkma uyumluluğu:
                     // Ses Açma olayı sisteme ve uygulamaya geçirilir, çift adım artırılmaz!
                     if (isUp && isPassThroughApp(currentForegroundPackage)) {
-                        if (event.repeatCount == 0) {
-                            passThroughKeyDownActive = true
-                            val maxV = VolumeMath.getMaxMediaStep(audioManager)
-                            val cur = VolumeMath.getCurrentMediaStep(audioManager)
-                            val estRatio = VolumeMath.stepToRatio((cur + 1).coerceIn(0, maxV), maxV)
-                            showVisualSyncedForVolumeKey(isUp = true, estimatedRatio = estRatio, isFirstPress = true)
-                            mainHandler.postDelayed({
-                                val realMax = VolumeMath.getMaxMediaStep(audioManager)
-                                val realCur = VolumeMath.getCurrentMediaStep(audioManager)
-                                lastKnownMediaStep = realCur
-                                visualView?.setVolumeExternal(VolumeMath.stepToRatio(realCur, realMax))
-                            }, 45L)
-                        }
-                        return@safeRun false
+    if (event.repeatCount == 0) {
+        passThroughKeyDownActive = true
+        performVolumeKeyStep(isUp = true, isFirstPress = true)
+    }
+    return@safeRun true
+                    }
+                    
                     }
 
                     if (event.repeatCount == 0) {
