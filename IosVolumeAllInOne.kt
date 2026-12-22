@@ -2861,7 +2861,7 @@ class VolumeAccessibilityService : AccessibilityService() {
             windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
             audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
             btController = BluetoothOutputController(this)
-            eqController = RealEqualizerController(this)
+            eqController = RealEqualizerController()
             cfg = PrefsStore.load(this)
             if (cfg.eqEnabled) eqController.attachAndApply(cfg)
 
@@ -4068,7 +4068,7 @@ class MainActivity : Activity() {
         addOptionGrid(
             presetsCard,
             VisualThemePreset.values().toList(),
-            null,
+            VisualThemePreset.IOS_GLASS,
             { it.label },
             { it.desc }
         ) { chosen ->
