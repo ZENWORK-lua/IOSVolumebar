@@ -3999,8 +3999,6 @@ class VolumeAccessibilityService : AccessibilityService() {
     }
     return@safeRun true
                     }
-                    
-                    }
 
                     if (event.repeatCount == 0) {
                         mainHandler.removeCallbacks(keyRepeatRunnable)
