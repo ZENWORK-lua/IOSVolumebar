@@ -3364,9 +3364,9 @@ class VolumeAccessibilityService : AccessibilityService() {
             mainHandler.postDelayed(heldWatchdogRunnable, 600L)
 
             val baseDelay = when {
-                elapsed < 1000L -> 240L
-                elapsed < 2000L -> 195L
-                else -> 160L
+                elapsed < 1000L -> 185L
+                elapsed < 2000L -> 130L
+                else -> 105L
             }
             val nextDelay = if (stepJump > 1) (baseDelay + 90L).coerceAtMost(340L) else baseDelay
             mainHandler.postDelayed(this, nextDelay)
@@ -4007,7 +4007,7 @@ class VolumeAccessibilityService : AccessibilityService() {
                         holdStartedMs = SystemClock.uptimeMillis()
                         performVolumeKeyStep(isUp = isUp, isFirstPress = true)
                         // Yumuşak kademeli tekrar: ilk 420 ms sonra başlar, asla taramalı tüfek gibi fırlamaz
-                        mainHandler.postDelayed(keyRepeatRunnable, 420L)
+                        mainHandler.postDelayed(keyRepeatRunnable, 375L)
                         mainHandler.postDelayed(heldWatchdogRunnable, 560L)
                     }
                     true
