@@ -3346,7 +3346,6 @@ class VolumeAccessibilityService : AccessibilityService() {
             visualView?.onVolumeKeyReleased()
         }
     }
-        private
          private val keyRepeatRunnable: Runnable = object : Runnable {
         override fun run() {
             if (heldKeyDir == 0 || !::audioManager.isInitialized) return
