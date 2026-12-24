@@ -4373,8 +4373,7 @@ class MainActivity : Activity() {
         tabs.forEachIndexed { idx, label ->
             val active = idx == activeTab
             bottomNavHost.addView(TextView(this).apply {
-                text = listOf("⌂","◈","∿","⚙")[idx]+"
-"+label
+                text = listOf("⌂", "◈", "∿", "⚙")[idx] + "\n" + label
                 gravity = Gravity.CENTER
                 setTextColor(if (active) Color.WHITE else textSecondary)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
