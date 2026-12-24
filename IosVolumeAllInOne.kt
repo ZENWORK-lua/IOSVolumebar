@@ -416,7 +416,7 @@ data class PrefsConfig(
     val outsideTouchDismissEnabled: Boolean = true,
     // Renkler
     val barBodyColor: Int = Color.rgb(24, 28, 36),
-    val barBodyAlpha: Float = 0.80f,
+    val barBodyAlpha: Float = 0.45f,
     val fillColor: Int = Color.rgb(255, 255, 255),
     val fillAlpha: Float = 0.94f,
     // Mevcut cam illüzyon katmanları (8214 korunan alanlar)
@@ -464,6 +464,9 @@ data class PrefsConfig(
     val bubbleLife: Float = 1f,
     val bubbleSpread: Float = 1f,
     val bubbleOpacity: Float = .85f,
+    val bubbleGravity: Float = .15f,
+    val bubbleTravelSpeed: Float = 1f,
+    val bubbleMergeStrength: Float = .65f,
     val fpsCap: Int = 0,
     val adaptiveQuality: Boolean = true,
     val smartVisibility: Boolean = true,
@@ -612,12 +615,13 @@ data class PrefsConfig(
         j.put("springMass",springMass.toDouble()); j.put("rebound",rebound.toDouble())
         j.put("minScale",minScale.toDouble()); j.put("maxScale",maxScale.toDouble()); j.put("stretchLimitDp",stretchLimitDp.toDouble())
         j.put("bubbleCount",bubbleCount);j.put("bubbleSize",bubbleSize.toDouble());j.put("bubbleLife",bubbleLife.toDouble());j.put("bubbleSpread",bubbleSpread.toDouble());j.put("bubbleOpacity",bubbleOpacity.toDouble())
+        j.put("bubbleGravity",bubbleGravity.toDouble());j.put("bubbleTravelSpeed",bubbleTravelSpeed.toDouble());j.put("bubbleMergeStrength",bubbleMergeStrength.toDouble())
         j.put("fpsCap",fpsCap);j.put("adaptiveQuality",adaptiveQuality);j.put("smartVisibility",smartVisibility);j.put("pinnedStreams",JSONArray(pinnedStreams))
         return j
     }
 
     companion object {
-        const val CURRENT_SCHEMA_VERSION = 5
+        const val CURRENT_SCHEMA_VERSION = 6
         val DEFAULT_ICON_NORMAL: Int = Color.rgb(10, 132, 255)   // Standart Mavi
         val DEFAULT_ICON_VIBRATE: Int = Color.rgb(255, 214, 10)  // Titreşim Sarı
         val DEFAULT_ICON_SILENT: Int = Color.rgb(255, 69, 58)    // Sessiz Kırmızı
@@ -670,6 +674,7 @@ data class PrefsConfig(
                 out.put("windowBlurEnabled", false)
                 out.put("schemaVersion", CURRENT_SCHEMA_VERSION)
             }
+            if(version<6&&!out.has("barBodyAlpha"))out.put("barBodyAlpha",.80)
             out.put("schemaVersion", CURRENT_SCHEMA_VERSION)
             return out
         }
@@ -766,6 +771,7 @@ data class PrefsConfig(
                 springMass=optFloatSafe(j,"springMass",1f,.5f,2.5f),rebound=optFloatSafe(j,"rebound",1f,0f,1.5f),
                 minScale=optFloatSafe(j,"minScale",.18f,.1f,.8f),maxScale=optFloatSafe(j,"maxScale",1.24f,1f,1.45f),stretchLimitDp=optFloatSafe(j,"stretchLimitDp",34f,0f,44f),
                 bubbleCount=j.optInt("bubbleCount",8).coerceIn(2,24),bubbleSize=optFloatSafe(j,"bubbleSize",8f,2f,14f),bubbleLife=optFloatSafe(j,"bubbleLife",1f,.4f,1.6f),bubbleSpread=optFloatSafe(j,"bubbleSpread",1f,.2f,1.8f),bubbleOpacity=optFloatSafe(j,"bubbleOpacity",.85f,.1f,1f),
+                bubbleGravity=optFloatSafe(j,"bubbleGravity",.15f,-1f,1f),bubbleTravelSpeed=optFloatSafe(j,"bubbleTravelSpeed",1f,.5f,2f),bubbleMergeStrength=optFloatSafe(j,"bubbleMergeStrength",.65f,0f,1f),
                 fpsCap=j.optInt("fpsCap",0).let { if(it in listOf(0,60,90,120))it else 0 },adaptiveQuality=j.optBoolean("adaptiveQuality",true),smartVisibility=j.optBoolean("smartVisibility",true),
                 pinnedStreams=j.optJSONArray("pinnedStreams")?.let { a->(0 until a.length()).map{a.optInt(it,-1)}.filter{it in listOf(0,1,2,3,4,5,10,11)}.distinct().take(3) } ?: d.pinnedStreams
             ).let { it.copy(entryFx=MotionComposer.selected(it,true),exitFx=MotionComposer.selected(it,false)) }
@@ -796,7 +802,7 @@ object PrefsStore {
             val file = android.util.AtomicFile(File(ctx.filesDir, FILE_NAME))
             val mirror = ctx.getSharedPreferences(MIRROR_PREFS, Context.MODE_PRIVATE).getString(KEY_JSON, null)
             val rawText = runCatching { file.openRead().bufferedReader(Charsets.UTF_8).use { it.readText() } }.getOrNull()
-            runCatching { PrefsConfig.fromJson(JSONObject(rawText ?: "")) }.getOrElse { runCatching { PrefsConfig.fromJson(JSONObject(mirror ?: "")) }.getOrDefault(PrefsConfig()) }
+            runCatching { PrefsConfig.fromJson(JSONObject(mirror ?: "")) }.getOrElse { runCatching { PrefsConfig.fromJson(JSONObject(rawText ?: "")) }.getOrDefault(PrefsConfig()) }
         }
         cachedConfig = cfg
         return cfg
@@ -830,6 +836,12 @@ object PrefsStore {
             pendingRunnable = r
             writeHandler.postDelayed(r, 120L)
         }
+    }
+
+    fun flushPending() {
+        val pending=pendingRunnable ?: return
+        writeHandler.removeCallbacks(pending)
+        pending.run()
     }
 
     fun saveLastSpeakerRatio(context: Context, ratio: Float) {
@@ -895,7 +907,7 @@ class SpringChannel(
             snapTo(safeTarget)
             return true
         }
-        val clampedDt = dtSec.coerceIn(0f, 0.05f) * speedScale.coerceIn(0.4f, 2.2f)
+        val clampedDt = (if(dtSec.isFinite())dtSec else 0f).coerceIn(0f,0.05f) * (if(speedScale.isFinite())speedScale else 1f).coerceIn(0.4f,2.2f)
         if (clampedDt <= 0f) return isSettled(safeTarget)
 
         var remaining = clampedDt
@@ -961,7 +973,7 @@ object VolumeMath {
         val maxV = getMaxMediaStep(audioManager)
         val targetStep = ratioToStep(ratio, maxV)
         val before = getCurrentMediaStep(audioManager)
-        if(targetStep!=before) DiagnosticEngine.safeRunUnit("AudioBridge",countRecovery=false){audioManager.setStreamVolume(AudioManager.STREAM_MUSIC,targetStep,0)}
+        if(targetStep!=before && !audioManager.isVolumeFixed) DiagnosticEngine.safeRunUnit("AudioBridge",countRecovery=false){audioManager.setStreamVolume(AudioManager.STREAM_MUSIC,targetStep,0)}
         val actual=getCurrentMediaStep(audioManager)
         return VolumeApplyResult(actual,maxV,stepToRatio(actual,maxV),actual!=before)
     }
@@ -1222,7 +1234,7 @@ object SystemShortcuts {
     }
 
     fun openDndAccessSettings(context: Context) {
-        startSafe(context, Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
+        V3Permissions.open(context)
     }
 }
 
@@ -1951,6 +1963,15 @@ class VolumeOverlayView(
     private var entryClock=1f
     private var exitClock=1f
     private var lastAcceptedFrame=0L
+    private val v3Pacer=V3FramePacer()
+    private var exitStartedAt=0L
+    private var lastNightMinute=-1L
+    private var cachedDim=1f
+    private fun dimNow():Float {
+        val minute=System.currentTimeMillis()/60_000L
+        if(minute!=lastNightMinute){lastNightMinute=minute;cachedDim=NightModeHelper.resolveDimFactor(cfg)}
+        return cachedDim
+    }
     private fun activeComposer():ComposedMotionRenderer? = when { phase==OverlayPhase.EXITING -> exitComposer; entryClock<1f && phase!=OverlayPhase.EXPANDED_MENU -> entryComposer; else -> null }
     private fun motionProgress()=if(phase==OverlayPhase.EXITING)exitClock else entryClock
     private fun applyMotionGeometry(r:RectF){activeComposer()?.geometry(r,motionProgress(),phase!=OverlayPhase.EXITING,cfg)}
@@ -1995,15 +2016,17 @@ class VolumeOverlayView(
     private val frameCallback = object : Choreographer.FrameCallback {
         override fun doFrame(frameTimeNanos: Long) {
             choreographerRunning = false
-            DiagnosticEngine.safeRunUnit("SpringFrame", countRecovery = false) {
+            try {
                 val refresh=display?.refreshRate?.coerceIn(30f,240f)?:60f
                 val desired=if(cfg.fpsCap==0)refresh else min(refresh,cfg.fpsCap.toFloat())
-                val interval=(1_000_000_000f/desired).toLong()
-                if(lastAcceptedFrame!=0L&&frameTimeNanos-lastAcceptedFrame<interval*.92f){choreographerRunning=true;choreographer.postFrameCallback(this);return@safeRunUnit}
-                val rawDt=if(lastFrameNanos==0L)1f/desired else (frameTimeNanos-lastFrameNanos)/1_000_000_000f
+                val rawDt=v3Pacer.accept(frameTimeNanos,desired)
+                if(rawDt==null){choreographerRunning=true;choreographer.postFrameCallback(this);return}
                 lastFrameNanos=frameTimeNanos;lastAcceptedFrame=frameTimeNanos
                 AdaptiveFrameStats.sample(rawDt,desired)
                 stepPhysicsAndDraw(rawDt.coerceIn(.001f,.05f))
+            }catch(e:Exception){
+                DiagnosticEngine.recordAutoRecovery("SpringFrame",e.toString())
+                runCatching{hideImmediately();callbacks.onOverlayFullyHidden()}
             }
         }
     }
@@ -2016,6 +2039,8 @@ class VolumeOverlayView(
 
     fun applyConfig(newCfg: PrefsConfig) {
         cfg = newCfg
+        lastNightMinute=-1L
+        if(!cfg.windowBlurEnabled)nativeGlass.reset()
         entryComposer.configure(cfg,true);exitComposer.configure(cfg,false)
         listOf(showSpring,slimSpring,morphSpring,volVisualSpring,bulgeSpring,pushSpring,stretchTopSpring,stretchBotSpring,stretchSideSpring,tiltSpring,exitSpring,sheenSpring).forEach { it.mass=cfg.springMass;it.rebound=cfg.rebound }
         val stiff = cfg.springStiffness
@@ -2040,6 +2065,7 @@ class VolumeOverlayView(
         tiltSpring.damping = (damp * 0.88f).coerceAtLeast(12f)
         dropAnchorYRatio = cfg.dropYOffsetRatio
         invalidate()
+        if(phase!=OverlayPhase.HIDDEN)startLoopIfNeeded()
     }
 
     fun clearLandscapePreviewFlag() {
@@ -2070,7 +2096,7 @@ class VolumeOverlayView(
         val land = isLandscapeActive()
 
         if (land) {
-            val stripW = (cfg.landscapeWidthDp * density).coerceAtMost(viewW - 48f * density)
+            val stripW = (cfg.landscapeWidthDp * density).coerceAtMost((viewW - 48f * density).coerceAtLeast(1f))
             val stripH = cfg.landscapeHeightDp * density
             val cx = viewW * 0.5f
             val top = safeTop + 10f * density
@@ -2107,7 +2133,7 @@ class VolumeOverlayView(
         val activeLeft = activeRight - activeW
         baseBarRect.set(activeLeft, centerY - activeH * 0.5f, activeRight, centerY + activeH * 0.5f)
 
-        val cardW = min(304f * density, viewW - 28f * density)
+        val cardW = min(304f * density, (viewW - 28f * density).coerceAtLeast(1f))
         val cardH = min(320f * density, (viewH - safeTop - safeBottom - 26f * density).coerceAtLeast(1f))
         val cardLeft = if (cfg.overlaySide == OverlaySide.RIGHT) viewW - 12f * density - cardW else 12f * density
         val cardMin=safeTop+cardH*.5f+10f*density
@@ -2196,6 +2222,7 @@ class VolumeOverlayView(
         val wasHidden = phase == OverlayPhase.HIDDEN || phase == OverlayPhase.EXITING
         if (wasHidden) {
             entryClock=0f;exitClock=1f
+            if(phase==OverlayPhase.HIDDEN)showSpring.snapTo(0f)
             volVisualSpring.snapTo(targetVolumeRatio)
             if (cfg.dropsEnabled && (cfg.entryStyle == EntryStyle.EDGE_BULGE || cfg.entryStyle == EntryStyle.LIQUID_MERGE)) {
                 bulgeSpring.impulse(6.8f)
@@ -2235,6 +2262,7 @@ class VolumeOverlayView(
 
         val wasHidden = phase == OverlayPhase.HIDDEN || phase == OverlayPhase.EXITING
         if (wasHidden) {
+            if(phase==OverlayPhase.HIDDEN)showSpring.snapTo(0f)
             phase = OverlayPhase.ENTERING
             entryClock=0f;exitClock=1f
             exitSpring.snapTo(0f)
@@ -2285,7 +2313,7 @@ class VolumeOverlayView(
         }
         if (phase == OverlayPhase.HIDDEN || phase == OverlayPhase.EXITING) {
             entryClock=0f;exitClock=1f
-            showSpring.snapTo(0.9f)
+            if(phase==OverlayPhase.HIDDEN)showSpring.snapTo(0.9f)
             volVisualSpring.snapTo(targetVolumeRatio)
         }
         phase = OverlayPhase.SLIM_ACTIVE
@@ -2313,6 +2341,7 @@ class VolumeOverlayView(
         if (showSpring.value < 0.7f) showSpring.snapTo(1f)
         computeStableReferenceRects(forSlim = false)
         phase = OverlayPhase.EXPANDED_MENU
+        entryClock=1f
         morphSpring.impulse(3.2f)
         notifyPhaseIfNeeded(forceNotify = true)
         startLoopIfNeeded()
@@ -2369,6 +2398,8 @@ class VolumeOverlayView(
         isVolumeKeyHeld = false
         morphCardSignaled = false
         entryClock=1f;exitClock=0f
+        exitStartedAt=SystemClock.uptimeMillis()
+        nativeGlass.reset()
         phase = OverlayPhase.EXITING
         notifyPhaseIfNeeded()
         startLoopIfNeeded()
@@ -2383,7 +2414,8 @@ class VolumeOverlayView(
         morphCardSignaled = false
         forceLandscapePreview = false
         phase = OverlayPhase.HIDDEN
-        entryClock=1f;exitClock=1f;drawRect.setEmpty()
+        entryClock=1f;exitClock=1f;drawRect.setEmpty();lastTouchGeometry.setEmpty()
+        nativeGlass.reset();exitStartedAt=0L
         showSpring.snapTo(0f)
         exitSpring.snapTo(0f)
         slimSpring.snapTo(0f)
@@ -2439,7 +2471,7 @@ class VolumeOverlayView(
         if (visibility != VISIBLE) visibility = VISIBLE
         if (!choreographerRunning) {
             choreographerRunning = true
-            lastFrameNanos = 0L;lastAcceptedFrame=0L
+            lastFrameNanos = 0L;lastAcceptedFrame=0L;v3Pacer.reset()
             choreographer.postFrameCallback(frameCallback)
         }
     }
@@ -2506,7 +2538,7 @@ class VolumeOverlayView(
         invalidate()
 
         val allSettled = s1 && s2 && s3 && s4 && s5 && s6 && s7 && s8 && s9 && s10 && s11 && s12
-        if (phase == OverlayPhase.EXITING && exitClock>=1f && exitSpring.value >= 0.96f && showSpring.value <= 0.04f) {
+        if (phase == OverlayPhase.EXITING && ((exitClock>=1f && exitSpring.value >= 0.96f && showSpring.value <= 0.04f) || SystemClock.uptimeMillis()-exitStartedAt>1600L)) {
             hideImmediately()
             callbacks.onOverlayFullyHidden()
             return
@@ -2529,7 +2561,7 @@ class VolumeOverlayView(
         val land = isLandscapeActive()
         val highQuality = !DiagnosticEngine.isSafeFallbackActive() && cfg.renderMode == RenderMode.HIGH_QUALITY_GLASS && (!cfg.adaptiveQuality || AdaptiveFrameStats.quality>.55f)
         val safeMode = DiagnosticEngine.isSafeFallbackActive() || cfg.renderMode == RenderMode.LIGHT_FAST
-        val dimFactor = NightModeHelper.resolveDimFactor(cfg)
+        val dimFactor = dimNow()
 
         val showT = showSpring.value.coerceIn(0f, cfg.maxScale)
         val slimT = slimSpring.value.coerceIn(0f, 1.15f)
@@ -2563,7 +2595,7 @@ class VolumeOverlayView(
         barW *= (1f - totalPullRatio * 0.26f).coerceIn(0.82f, 1.08f)
 
         // Giriş geometrisi
-        if (phase == OverlayPhase.ENTERING) {
+        if (entryClock<1f && phase!=OverlayPhase.EXITING && phase!=OverlayPhase.EXPANDED_MENU) {
             when (cfg.entryStyle) {
                 EntryStyle.CENTER_EXPAND -> barH *= (0.34f + 0.66f * showT.coerceIn(0f, 1.08f))
                 EntryStyle.SPRING_POP -> {
@@ -2649,7 +2681,7 @@ class VolumeOverlayView(
 
         // Simsiyah (#000000) kenar damlası / Sıvı Damla Birleşmesi
         if (cfg.dropsEnabled && !safeMode && morphT < 0.15f) {
-            val waveEntry = if (phase == OverlayPhase.ENTERING && (cfg.entryStyle == EntryStyle.EDGE_BULGE || cfg.entryStyle == EntryStyle.LIQUID_MERGE)) {
+            val waveEntry = if (entryClock<1f && phase!=OverlayPhase.EXITING && (cfg.entryStyle == EntryStyle.EDGE_BULGE || cfg.entryStyle == EntryStyle.LIQUID_MERGE)) {
                 (1f - showT.coerceIn(0f, 1f)) * 1.15f
             } else 0f
             val bulgeStrength = max(bulgeSpring.value, waveEntry).coerceIn(0f, 1.35f)
@@ -2668,7 +2700,7 @@ class VolumeOverlayView(
                 )
             }
             // LIQUID_MERGE serbest siyah çekirdek birleşme efekti
-            if (phase == OverlayPhase.ENTERING && cfg.entryStyle == EntryStyle.LIQUID_MERGE && showT < 0.92f) {
+            if (entryClock<1f && phase!=OverlayPhase.EXITING && cfg.entryStyle == EntryStyle.LIQUID_MERGE && showT < 0.92f) {
                 val p = showT.coerceIn(0f, 1f)
                 val edgeX = if (cfg.overlaySide == OverlaySide.RIGHT) viewW else 0f
                 val blobCx = edgeX + (drawRect.centerX() - edgeX) * (p * 1.15f).coerceIn(0f, 1f)
@@ -2700,8 +2732,9 @@ class VolumeOverlayView(
         // TOK MORPH KART: Açıldığında gövde opaklığını otomatik 0.93–0.96 bandına çeker
         val drawVol = if (cfg.smoothVisualTracking) volVisualSpring.value else targetVolumeRatio
         val barContentFade = (1f - morphT * 2.8f).coerceIn(0f, 1f)
-        val nativeBlur=nativeGlass.draw(canvas,drawRect,cornerRadius,cfg)
-        val drawCfg = if(nativeBlur)cfg.copy(barBodyAlpha=min(cfg.barBodyAlpha,.48f)) else if(m>.04f) cfg.copy(barBodyAlpha=max(cfg.barBodyAlpha,.73f)) else cfg
+        val nativeBlur=phase!=OverlayPhase.EXITING && nativeGlass.draw(canvas,drawRect,cornerRadius,cfg)
+        val materialAlpha=if(nativeBlur)min(cfg.barBodyAlpha,.48f) else cfg.barBodyAlpha+(max(cfg.barBodyAlpha,.73f)-cfg.barBodyAlpha)*m
+        val drawCfg=if(m>.001f||nativeBlur)cfg.copy(barBodyAlpha=materialAlpha,fillAlpha=cfg.fillAlpha*barContentFade) else cfg
 
         renderer.drawLiquidGlassBar(
             canvas = canvas,
@@ -2798,7 +2831,7 @@ class VolumeOverlayView(
 
         // Yatay modda üst orta kenardan aşağı kabaran simsiyah damla
         if (cfg.dropsEnabled && !safeMode && m < 0.12f) {
-            val waveEntry = if (phase == OverlayPhase.ENTERING && (cfg.entryStyle == EntryStyle.EDGE_BULGE || cfg.entryStyle == EntryStyle.LIQUID_MERGE)) {
+            val waveEntry = if (entryClock<1f && phase!=OverlayPhase.EXITING && (cfg.entryStyle == EntryStyle.EDGE_BULGE || cfg.entryStyle == EntryStyle.LIQUID_MERGE)) {
                 (1f - showT.coerceIn(0f, 1f)) * 1.1f
             } else 0f
             val bulgeStrength = max(bulgeSpring.value, waveEntry).coerceIn(0f, 1.3f)
@@ -2818,8 +2851,9 @@ class VolumeOverlayView(
 
         val drawVol = if (cfg.smoothVisualTracking) volVisualSpring.value else targetVolumeRatio
         val barContentFade = (1f - m * 2.8f).coerceIn(0f, 1f)
-        val nativeBlur=nativeGlass.draw(canvas,drawRect,cornerRadius,cfg)
-        val drawCfg = if(nativeBlur)cfg.copy(barBodyAlpha=min(cfg.barBodyAlpha,.48f)) else if(m>.04f) cfg.copy(barBodyAlpha=max(cfg.barBodyAlpha,.73f)) else cfg
+        val nativeBlur=phase!=OverlayPhase.EXITING && nativeGlass.draw(canvas,drawRect,cornerRadius,cfg)
+        val materialAlpha=if(nativeBlur)min(cfg.barBodyAlpha,.48f) else cfg.barBodyAlpha+(max(cfg.barBodyAlpha,.73f)-cfg.barBodyAlpha)*m
+        val drawCfg=if(m>.001f||nativeBlur)cfg.copy(barBodyAlpha=materialAlpha,fillAlpha=cfg.fillAlpha*barContentFade) else cfg
         val transformSave=canvas.save()
         if(m<.01f)activeComposer()?.transform(canvas,drawRect,motionProgress(),phase!=OverlayPhase.EXITING)
 
@@ -2913,9 +2947,7 @@ class CompactMorphCardContent(
             SystemShortcuts.openDndAccessSettings(context)
             return
         }
-        DiagnosticEngine.safeRunUnit("AudioBridge", countRecovery = false) {
-            audioManager.ringerMode = targetMode
-        }
+        V3Permissions.ringer(context,audioManager,targetMode)
     }
 
     fun rebuild() {
@@ -3376,11 +3408,11 @@ class VolumeAccessibilityService : AccessibilityService() {
     private var lastKnownMediaStep = -1
     private var receiversRegistered = false
     private var currentForegroundPackage = ""
-    private var passThroughKeyDownActive = false
-    private var passedKeyCode=0
-    private var heldKeyCode=0
+    private val v3Keys=V3KeyState()
     private var routeGeneration=0
-    private var lastHardwareRepeat=0L
+    private var inputGeneration=0
+    private var serviceReady=false
+    private val keyReadback=Runnable { if(serviceReady)syncActualVolume() }
 
     // Dokunma takip durumu
     private val dragReference=RectF()
@@ -3407,46 +3439,32 @@ class VolumeAccessibilityService : AccessibilityService() {
         }
     }
 
-    // Kademeli ses tuşu tekrar zamanlayıcısı (otomatik silah hissini tamamen bitirir!)
-    private var heldKeyDir = 0
-    private var holdStartedMs = 0L
-    private val heldWatchdogRunnable: Runnable = Runnable {
-        if (heldKeyDir != 0) {
-            heldKeyDir = 0
-            mainHandler.removeCallbacks(keyRepeatRunnable)
-            visualView?.onVolumeKeyReleased()
-        }
+    private val heldWatchdogRunnable=Runnable {
+        v3Keys.expire()
+        visualView?.onVolumeKeyReleased()
     }
-         private val keyRepeatRunnable: Runnable = object : Runnable {
-        override fun run() {
-            if (heldKeyDir == 0 || !::audioManager.isInitialized) return
-            val elapsed = SystemClock.uptimeMillis() - holdStartedMs
-            if (elapsed > 4500L) {
-                heldKeyDir = 0
-                visualView?.onVolumeKeyReleased()
-                return
-            }
-            val beforeStep = VolumeMath.getCurrentMediaStep(audioManager)
-            performVolumeKeyStep(isUp = heldKeyDir > 0, isFirstPress = false)
-            val afterStep = VolumeMath.getCurrentMediaStep(audioManager)
-            val stepJump = kotlin.math.abs(afterStep - beforeStep).coerceAtLeast(1)
-
-            // Watchdog is renewed only by real hardware events, not by our own timer.
-            val baseDelay = when {
-                elapsed < 1000L -> 100L
-                elapsed < 2000L -> 65L
-                else -> 35L
-            }
-            val nextDelay = if (stepJump > 1) (baseDelay + 90L).coerceAtMost(340L) else baseDelay
-            mainHandler.postDelayed(this, nextDelay)
-        }
-         }
+    private fun cancelInput(clearOwnership:Boolean=false){
+        inputGeneration++
+        if(clearOwnership)v3Keys.clear() else v3Keys.expire()
+        mainHandler.removeCallbacks(heldWatchdogRunnable)
+        mainHandler.removeCallbacks(keyReadback)
+        mainHandler.removeCallbacks(longPressRunnable)
+        draggingBar=false;longPressFired=false;movedBeyondSlop=false
+        visualView?.setTouchDragging(false)
+        visualView?.onVolumeKeyReleased()
+    }
+    private fun syncActualVolume(){
+        if(!::audioManager.isInitialized)return
+        val cur=VolumeMath.getCurrentMediaStep(audioManager)
+        lastKnownMediaStep=cur
+        visualView?.setVolumeExternal(VolumeMath.stepToRatio(cur,VolumeMath.getMaxMediaStep(audioManager)))
+        menuCardContent?.syncMediaFromExternal()
+    }
 
     private val longPressRunnable = Runnable {
         DiagnosticEngine.safeRunUnit("OverlayTouch", countRecovery = false) {
             val ph = visualView?.phase ?: OverlayPhase.HIDDEN
-            val canMorph = (ph == OverlayPhase.CAPSULE_IDLE || ph == OverlayPhase.ENTERING) ||
-                (visualView?.isLandscapeActive() == true && ph == OverlayPhase.SLIM_ACTIVE)
+            val canMorph = ph==OverlayPhase.CAPSULE_IDLE || ph==OverlayPhase.ENTERING || ph==OverlayPhase.SLIM_ACTIVE
             if (draggingBar && !movedBeyondSlop && canMorph) {
                 longPressFired = true
                 draggingBar = false
@@ -3516,7 +3534,10 @@ class VolumeAccessibilityService : AccessibilityService() {
                         } else menuCardContent?.syncMediaFromExternal()
                     }
                     AudioManager.RINGER_MODE_CHANGED_ACTION -> {
-                        visualView?.notifyRingerModeChanged()
+                        visualView?.notifyRingerModeChanged();menuCardContent?.syncMediaFromExternal()
+                    }
+                    Intent.ACTION_SCREEN_OFF -> {
+                        cancelInput();closeMenuOverlayImmediate();visualView?.hideImmediately();parkTouchProxy()
                     }
                 }
             }
@@ -3544,15 +3565,14 @@ class VolumeAccessibilityService : AccessibilityService() {
             registerReceiversSafe()
             registerAudioRouteCallbackSafe()
             ensureWindowsAttached()
+            serviceReady=true
         }
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         DiagnosticEngine.safeRunUnit("ConfigChange", countRecovery = false) {
-            heldKeyDir = 0
-            mainHandler.removeCallbacks(keyRepeatRunnable)
-            mainHandler.removeCallbacks(heldWatchdogRunnable)
+            cancelInput()
             closeMenuOverlayImmediate()
             visualView?.clearLandscapePreviewFlag()
             visualView?.hideImmediately()
@@ -3597,6 +3617,7 @@ class VolumeAccessibilityService : AccessibilityService() {
     private fun handleAudioRouteChanged() {
         if (!headsetCallbackInitialized || !::audioManager.isInitialized) return
         val epoch=++routeGeneration
+        val initialStep=VolumeMath.getCurrentMediaStep(audioManager)
         if(!cfg.btVolumeMemoryEnabled){wasHeadsetConnected=btController.isAnyHeadsetConnected();return}
         mainHandler.postDelayed({
             if(epoch!=routeGeneration||!cfg.btVolumeMemoryEnabled||!::audioManager.isInitialized)return@postDelayed
@@ -3608,7 +3629,8 @@ class VolumeAccessibilityService : AccessibilityService() {
             val current=VolumeMath.stepToRatio(VolumeMath.getCurrentMediaStep(audioManager),VolumeMath.getMaxMediaStep(audioManager))
             val target=if(nowConnected)min(current,min(cfg.headsetSafeVolumeRatio,PrefsStore.loadLastHeadsetRatio(this,cfg.headsetSafeVolumeRatio))) else PrefsStore.loadLastSpeakerRatio(this,current)
             if(!nowConnected&&outputs.none{it.type==AudioDeviceInfo.TYPE_BUILTIN_SPEAKER})return@postDelayed
-            val result=VolumeMath.applyMediaRatio(audioManager,target,-1);lastKnownMediaStep=result.step;visualView?.setVolumeExternal(result.appliedRatio);menuCardContent?.syncMediaFromExternal()
+            val safeTarget=if(!nowConnected && VolumeMath.getCurrentMediaStep(audioManager)!=initialStep)min(current,target) else target
+            val result=VolumeMath.applyMediaRatio(audioManager,safeTarget,-1);lastKnownMediaStep=result.step;visualView?.setVolumeExternal(result.appliedRatio);menuCardContent?.syncMediaFromExternal()
         },280L)
     }
 
@@ -3624,6 +3646,7 @@ class VolumeAccessibilityService : AccessibilityService() {
         val sysFilter = IntentFilter().apply {
             addAction(VOLUME_CHANGED_ACTION)
             addAction(AudioManager.RINGER_MODE_CHANGED_ACTION)
+            addAction(Intent.ACTION_SCREEN_OFF)
         }
         DiagnosticEngine.safeRunUnit("ServiceReceiver") {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -3738,6 +3761,7 @@ class VolumeAccessibilityService : AccessibilityService() {
         val proxy = touchProxyView ?: return
         val lp = touchProxyParams ?: return
         if (!touchProxyAttached) return
+        if(draggingBar && phase in listOf(OverlayPhase.CAPSULE_IDLE,OverlayPhase.SLIM_ACTIVE,OverlayPhase.ENTERING))return
         if (phase != OverlayPhase.CAPSULE_IDLE && phase != OverlayPhase.SLIM_ACTIVE && phase != OverlayPhase.ENTERING) {
             parkTouchProxy()
             return
@@ -3745,8 +3769,12 @@ class VolumeAccessibilityService : AccessibilityService() {
 
         val padX = if (isLandscape) dp(6f) else if (phase == OverlayPhase.SLIM_ACTIVE) dp(5f) else dp(6f)
         val padY = if (isLandscape) dp(10f) else if (phase == OverlayPhase.SLIM_ACTIVE) dp(4f) else dp(6f)
-        val w = (baseRect.width() + padX * 2).roundToInt().coerceAtLeast(dp(20f))
-        val h = (baseRect.height() + padY * 2).roundToInt().coerceAtLeast(dp(28f))
+        val bounds=if(Build.VERSION.SDK_INT>=30)windowManager.currentWindowMetrics.bounds else android.graphics.Rect(0,0,resources.displayMetrics.widthPixels,resources.displayMetrics.heightPixels)
+        val left=(baseRect.left-padX).roundToInt().coerceIn(0,(bounds.width()-1).coerceAtLeast(0))
+        val top=(baseRect.top-padY).roundToInt().coerceIn(0,(bounds.height()-1).coerceAtLeast(0))
+        val right=(baseRect.right+padX).roundToInt().coerceIn(left+1,bounds.width().coerceAtLeast(left+1))
+        val bottom=(baseRect.bottom+padY).roundToInt().coerceIn(top+1,bounds.height().coerceAtLeast(top+1))
+        val w=right-left;val h=bottom-top
 
         var flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
             WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
@@ -3756,38 +3784,21 @@ class VolumeAccessibilityService : AccessibilityService() {
         }
 
         DiagnosticEngine.safeRunUnit("TouchProxy", countRecovery = false) {
+            if(lp.width==w&&lp.height==h&&lp.x==left&&lp.y==top&&lp.flags==flags)return@safeRunUnit
             lp.width = w
             lp.height = h
-            lp.x = (baseRect.left - padX).roundToInt().coerceAtLeast(0)
-            lp.y = (baseRect.top - padY).roundToInt().coerceAtLeast(0)
+            lp.x = left
+            lp.y = top
             lp.flags = flags
             windowManager.updateViewLayout(proxy, lp)
         }
     }
 
     private fun cycleRingerModeFromIconTap(view: View) {
-        val curMode = DiagnosticEngine.safeRun("AudioBridge", AudioManager.RINGER_MODE_NORMAL, countRecovery = false) {
-            audioManager.ringerMode
-        }
-        val nextMode = when (curMode) {
-            AudioManager.RINGER_MODE_NORMAL -> AudioManager.RINGER_MODE_VIBRATE
-            AudioManager.RINGER_MODE_VIBRATE -> {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !notificationManager.isNotificationPolicyAccessGranted) {
-                    Toast.makeText(this, "Sessiz mod için Rahatsız Etmeyin izni gerekli", Toast.LENGTH_SHORT).show()
-                    SystemShortcuts.openDndAccessSettings(this)
-                    AudioManager.RINGER_MODE_NORMAL
-                } else {
-                    AudioManager.RINGER_MODE_SILENT
-                }
-            }
-            else -> AudioManager.RINGER_MODE_NORMAL
-        }
-        DiagnosticEngine.safeRunUnit("AudioBridge", countRecovery = false) {
-            audioManager.ringerMode = nextMode
-        }
-        HapticHelper.tick(this, view, strong = true)
-        visualView?.notifyRingerModeChanged()
-        visualView?.resetIdleTimerNow()
+        val cur=runCatching{audioManager.ringerMode}.getOrDefault(AudioManager.RINGER_MODE_NORMAL)
+        val next=when(cur){AudioManager.RINGER_MODE_NORMAL->AudioManager.RINGER_MODE_VIBRATE;AudioManager.RINGER_MODE_VIBRATE->AudioManager.RINGER_MODE_SILENT;else->AudioManager.RINGER_MODE_NORMAL}
+        if(V3Permissions.ringer(this,audioManager,next)&&cfg.hapticTickEnabled)HapticHelper.tick(this,view,true)
+        visualView?.notifyRingerModeChanged();visualView?.resetIdleTimerNow()
     }
 
     private fun handleProxyTouch(view: View, event: MotionEvent): Boolean {
@@ -3820,10 +3831,11 @@ class VolumeAccessibilityService : AccessibilityService() {
                     longPressFired = false
                     draggingBar = true
                     lastMagneticZone = 0
+                    lastTickHapticStep=VolumeMath.getCurrentMediaStep(audioManager)
                     overlay.setTouchDragging(true, (event.rawY / dmH).coerceIn(0.18f, 0.82f))
 
                     // Dikeyde kapsül / yatayda ince şerit basılı tutulunca doğrudan gelişmiş menüye büyür
-                    if (ph == OverlayPhase.CAPSULE_IDLE || ph == OverlayPhase.ENTERING || (land && ph == OverlayPhase.SLIM_ACTIVE)) {
+                    if (ph == OverlayPhase.CAPSULE_IDLE || ph == OverlayPhase.ENTERING || ph == OverlayPhase.SLIM_ACTIVE) {
                         mainHandler.postDelayed(longPressRunnable, longPressTimeoutMs)
                     }
                     true
@@ -3872,7 +3884,7 @@ class VolumeAccessibilityService : AccessibilityService() {
                         overlay.applyDragRatio(res.appliedRatio, deltaPrimary)
                         menuCardContent?.syncMediaFromExternal()
 
-                        if (cfg.hapticTickEnabled && res.step != lastTickHapticStep) {
+                        if (cfg.hapticTickEnabled && res.changed && res.step != lastTickHapticStep) {
                             lastTickHapticStep = res.step
                             HapticHelper.tick(this, view, strong = (res.step == 0 || res.step == res.maxStep))
                         }
@@ -3961,7 +3973,10 @@ class VolumeAccessibilityService : AccessibilityService() {
 
             menuBackdrop = backdrop
             menuCardContent = content
-            windowManager.addView(backdrop, winLp)
+            try{windowManager.addView(backdrop,winLp)}catch(e:Exception){
+                menuBackdrop=null;menuCardContent=null;menuAttached=false
+                visualView?.collapseExpandedMenuToCapsule(false);throw e
+            }
             menuAttached = true
             backdrop.requestFocus()
             content.animate()
@@ -4012,78 +4027,66 @@ class VolumeAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun performVolumeKeyStep(isUp: Boolean, isFirstPress: Boolean) {
-        val dir = if (isUp) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER
-        DiagnosticEngine.safeRunUnit("AudioBridge",countRecovery=false){audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC,dir,0)}
+    private fun performVolumeKeyStep(isUp:Boolean,isFirstPress:Boolean) {
+        val direction=if(isUp)AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER
+        if(!audioManager.isVolumeFixed)DiagnosticEngine.safeRunUnit("AudioBridge",countRecovery=false){audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC,direction,0)}
         val actual=VolumeMath.getCurrentMediaStep(audioManager)
         lastKnownMediaStep=actual
         showVisualSyncedForVolumeKey(isUp,VolumeMath.stepToRatio(actual,VolumeMath.getMaxMediaStep(audioManager)),isFirstPress)
-        mainHandler.postDelayed({if(::audioManager.isInitialized){val actualNow=VolumeMath.getCurrentMediaStep(audioManager);lastKnownMediaStep=actualNow;visualView?.setVolumeExternal(VolumeMath.stepToRatio(actualNow,VolumeMath.getMaxMediaStep(audioManager)));menuCardContent?.syncMediaFromExternal()}},65L)
+        mainHandler.removeCallbacks(keyReadback);mainHandler.postDelayed(keyReadback,65L)
     }
 
-    override fun onKeyEvent(event: KeyEvent): Boolean {
-        val code = event.keyCode
-        if (code != KeyEvent.KEYCODE_VOLUME_UP && code != KeyEvent.KEYCODE_VOLUME_DOWN) {
-            return super.onKeyEvent(event)
+    override fun onKeyEvent(event:KeyEvent):Boolean {
+        val code=event.keyCode
+        if(code!=KeyEvent.KEYCODE_VOLUME_UP&&code!=KeyEvent.KEYCODE_VOLUME_DOWN)return super.onKeyEvent(event)
+        if(!serviceReady||!::audioManager.isInitialized)return super.onKeyEvent(event)
+        val up=code==KeyEvent.KEYCODE_VOLUME_UP
+        if(event.action==KeyEvent.ACTION_UP){
+            val owned=v3Keys.up(code)
+            if(!v3Keys.anyActive()){mainHandler.removeCallbacks(heldWatchdogRunnable);visualView?.onVolumeKeyReleased()}
+            return owned
         }
-        if (!::audioManager.isInitialized) return super.onKeyEvent(event)
-
-        return DiagnosticEngine.safeRun("KeyEvent",false,countRecovery=false){
-            val up=code==KeyEvent.KEYCODE_VOLUME_UP
-            when(event.action){
-                KeyEvent.ACTION_DOWN -> {
-                    if(event.repeatCount==0){
-                        heldKeyDir=0;heldKeyCode=0;mainHandler.removeCallbacks(keyRepeatRunnable);mainHandler.removeCallbacks(heldWatchdogRunnable)
-                        if(up&&isPassThroughApp(currentForegroundPackage)){
-                            passThroughKeyDownActive=true;passedKeyCode=code
-                            // Never adjust the stream here: Android/app receives both edges.
-                            mainHandler.postDelayed({if(::audioManager.isInitialized){val r=VolumeMath.stepToRatio(VolumeMath.getCurrentMediaStep(audioManager),VolumeMath.getMaxMediaStep(audioManager));showVisualSyncedForVolumeKey(true,r,true);if(!passThroughKeyDownActive)visualView?.onVolumeKeyReleased()}},70L)
-                            return@safeRun false
-                        }
-                        heldKeyCode=code;heldKeyDir=if(up)1 else -1;holdStartedMs=SystemClock.uptimeMillis();lastHardwareRepeat=holdStartedMs
-                        performVolumeKeyStep(up,true);mainHandler.postDelayed(keyRepeatRunnable,375L)
-                    } else if(passThroughKeyDownActive&&passedKeyCode==code){return@safeRun false}
-                    else if(heldKeyCode!=code)return@safeRun false
-                    lastHardwareRepeat=SystemClock.uptimeMillis();mainHandler.removeCallbacks(heldWatchdogRunnable);mainHandler.postDelayed(heldWatchdogRunnable,750L)
-                    true
-                }
-                KeyEvent.ACTION_UP -> {
-                    if(passThroughKeyDownActive&&passedKeyCode==code){passThroughKeyDownActive=false;passedKeyCode=0;visualView?.onVolumeKeyReleased();return@safeRun false}
-                    if(heldKeyCode!=code)return@safeRun false
-                    heldKeyDir=0;heldKeyCode=0;mainHandler.removeCallbacks(keyRepeatRunnable);mainHandler.removeCallbacks(heldWatchdogRunnable);visualView?.onVolumeKeyReleased();true
-                }
-                else->false
+        if(event.action!=KeyEvent.ACTION_DOWN)return false
+        val mode=runCatching{audioManager.mode}.getOrDefault(AudioManager.MODE_NORMAL)
+        val pass=(up&&isPassThroughApp(currentForegroundPackage))||mode==AudioManager.MODE_IN_CALL||mode==AudioManager.MODE_IN_COMMUNICATION
+        val d=v3Keys.down(code,event.repeatCount,SystemClock.uptimeMillis(),pass)
+        mainHandler.removeCallbacks(heldWatchdogRunnable);mainHandler.postDelayed(heldWatchdogRunnable,850L)
+        if(d.pass){
+            // Both key edges go to Android unchanged; no duplicate manual audio step.
+            // Native UI may also be shown. In calls Android remains fully responsible.
+            if(mode!=AudioManager.MODE_IN_CALL&&mode!=AudioManager.MODE_IN_COMMUNICATION){
+                val epoch=if(d.first)++inputGeneration else inputGeneration
+                if(d.first)mainHandler.postDelayed({if(serviceReady&&epoch==inputGeneration){
+                    syncActualVolume();val ratio=VolumeMath.stepToRatio(lastKnownMediaStep,VolumeMath.getMaxMediaStep(audioManager))
+                    showVisualSyncedForVolumeKey(up,ratio,true)
+                    if(!v3Keys.anyActive())visualView?.onVolumeKeyReleased()
+                }},70L)else{mainHandler.removeCallbacks(keyReadback);mainHandler.postDelayed(keyReadback,65L)}
             }
+            return false
         }
+        if(d.apply){if(d.first)inputGeneration++;DiagnosticEngine.safeRunUnit("KeyEvent",countRecovery=false){performVolumeKeyStep(up,d.first)}}
+        return d.consume
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null || event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         val pkg = event.packageName?.toString()?.trim().orEmpty()
-        if (pkg.isEmpty() || pkg == packageName || pkg == "android" || pkg == "com.android.systemui") return
+        if (pkg.isEmpty() || pkg == "android" || pkg == "com.android.systemui") return
+        if(pkg==packageName){currentForegroundPackage=pkg;return}
         val low = pkg.lowercase(Locale.US)
         if (low.contains("inputmethod") || low.contains("honeyboard") || low.contains("gboard")) return
         currentForegroundPackage = pkg
     }
 
     override fun onInterrupt() {
-        heldKeyDir = 0
-        passThroughKeyDownActive = false
-        mainHandler.removeCallbacks(keyRepeatRunnable)
-        mainHandler.removeCallbacks(heldWatchdogRunnable)
-        mainHandler.removeCallbacks(longPressRunnable)
+        cancelInput()
         closeMenuOverlayImmediate()
         visualView?.hideImmediately()
         parkTouchProxy()
     }
 
     override fun onDestroy() {
-        routeGeneration++;mainHandler.removeCallbacksAndMessages(null)
-        heldKeyDir = 0
-        passThroughKeyDownActive = false
-        mainHandler.removeCallbacks(keyRepeatRunnable)
-        mainHandler.removeCallbacks(heldWatchdogRunnable)
-        mainHandler.removeCallbacks(longPressRunnable)
+        serviceReady=false;routeGeneration++;cancelInput(true);mainHandler.removeCallbacksAndMessages(null)
         DiagnosticEngine.safeRunUnit("ServiceDestroy", countRecovery = false) {
             if (headsetCallbackRegistered) {
                 audioManager.unregisterAudioDeviceCallback(audioDeviceCallback)
@@ -4105,8 +4108,8 @@ class VolumeAccessibilityService : AccessibilityService() {
             visualView?.release()
             visualView = null
             touchProxyView = null
-            eqController.release()
-            btController.release()
+            if(::eqController.isInitialized)eqController.release()
+            if(::btController.isInitialized)btController.release()
         }
         super.onDestroy()
     }
@@ -4226,11 +4229,19 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-        if (::rootContainer.isInitialized) {cfg=PrefsStore.load(this);renderActiveTab()}
+        if(::rootContainer.isInitialized && ::contentHost.isInitialized){
+            DiagnosticEngine.safeRunUnit("UiResume",countRecovery=false){cfg=PrefsStore.load(this);renderActiveTab()}
+        }
+    }
+
+    override fun onPause() {
+        PrefsStore.flushPending()
+        super.onPause()
     }
 
     private fun applyWindowStyle() {
         DiagnosticEngine.safeRunUnit("UiWindow", countRecovery = false) {
+            if(Build.VERSION.SDK_INT>=30)window.setDecorFitsSystemWindows(false)
             window.statusBarColor = bgColor
             window.navigationBarColor = Color.rgb(18, 22, 30)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -4279,7 +4290,7 @@ class MainActivity : Activity() {
     private fun buildRootUi() {
         rootContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = GradientDrawable(GradientDrawable.Orientation.TL_BR,intArrayOf(Color.rgb(22,31,47),Color.rgb(14,17,23),Color.rgb(23,37,45)))
+            background = GradientDrawable(GradientDrawable.Orientation.TL_BR,intArrayOf(Color.rgb(31,43,64),Color.rgb(14,17,23),Color.rgb(26,42,53)))
         }
 
         val fallbackTop = resources.getIdentifier("status_bar_height", "dimen", "android").let {
@@ -4288,18 +4299,13 @@ class MainActivity : Activity() {
         val fallbackBottom = resources.getIdentifier("navigation_bar_height", "dimen", "android").let {
             if (it > 0) resources.getDimensionPixelSize(it) else dp(16f)
         }
-        rootContainer.setPadding(0, fallbackTop, 0, fallbackBottom)
-        rootContainer.setOnApplyWindowInsetsListener { v, insets ->
-            val (top, bot) = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                val sys = insets.getInsets(WindowInsets.Type.systemBars())
-                sys.top to sys.bottom
-            } else {
-                @Suppress("DEPRECATION")
-                insets.systemWindowInsetTop to insets.systemWindowInsetBottom
+        if(Build.VERSION.SDK_INT>=30){
+            rootContainer.setPadding(0,fallbackTop,0,fallbackBottom)
+            rootContainer.setOnApplyWindowInsetsListener { v,insets ->
+                val sys=insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+                v.setPadding(sys.left,sys.top,sys.right,sys.bottom);insets
             }
-            v.setPadding(0, max(top, fallbackTop / 2), 0, max(bot, 0))
-            insets
-        }
+        }else rootContainer.setPadding(0,0,0,0)
 
         val topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -4311,13 +4317,13 @@ class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         titleCol.addView(TextView(this).apply {
-            text = "iOS Volume"
+            text = "iOS Volume 3.0"
             setTextColor(textPrimary)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
             typeface = Typeface.DEFAULT_BOLD
         })
         titleCol.addView(TextView(this).apply {
-            text = "Sade, akıcı ve tamamen özelleştirilebilir"
+            text = "Liquid Glass · Stability Edition"
             setTextColor(textSecondary)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
         })
@@ -4367,14 +4373,15 @@ class MainActivity : Activity() {
         tabs.forEachIndexed { idx, label ->
             val active = idx == activeTab
             bottomNavHost.addView(TextView(this).apply {
-                text = label
+                text = listOf("⌂","◈","∿","⚙")[idx]+"
+"+label
                 gravity = Gravity.CENTER
                 setTextColor(if (active) Color.WHITE else textSecondary)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
                 typeface = if (active) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
                 setPadding(dp(6f), dp(10f), dp(6f), dp(10f))
                 background = if (active) {
-                    cardBg(Color.rgb(22, 50, 86), Color.rgb(66, 152, 248), 14f)
+                    cardBg(Color.rgb(31, 61, 92), Color.rgb(81, 147, 206), 18f)
                 } else null
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                     if (idx > 0) leftMargin = dp(4f)
@@ -5138,7 +5145,7 @@ class MainActivity : Activity() {
         }
         addSecondaryButton(c,"Katmanları temizle"){updateCfg(if(composerEntry)cfg.copy(entryFx=emptyList()) else cfg.copy(exitFx=emptyList()),true);renderActiveTab()}
         addPrimaryButton(c,"Canlı test",accentBlue){sendServiceAction(VolumeAccessibilityService.ACTION_PREVIEW_CAPSULE)}
-        val packs=addCard("10 Animasyon Paketi","Renkler, ikonlar ve kapanma süreleri korunur.")
+        val packs=addCard("10 Animasyon Paketi","Renkler, ikonlar ve kapanma süreleri korunur. Gaming Lite ayrıca 60 FPS ve hafif çizimi açar.")
         addOptionGrid(packs,MotionComposer.packNames.indices.toList(),null,{MotionComposer.packNames[it]},{"Hazır giriş + çıkış kombinasyonu"}){updateCfg(MotionComposer.pack(cfg,it),true)}
         val b=addCard("Bubble Trail Studio","Parçacık katmanı seçilince uygulanır. Siyah damla siyah kalır.")
         addSliderRow(b,"Parçacık sayısı","GPU yükü sınırlanır",cfg.bubbleCount.toFloat(),2f,24f,{"${it.roundToInt()}"}){updateCfg(cfg.copy(bubbleCount=it.roundToInt()))}
@@ -5146,11 +5153,18 @@ class MainActivity : Activity() {
         addSliderRow(b,"Ömür","İzin hareket süresi",cfg.bubbleLife,.4f,1.6f,{String.format(Locale.US,"%.2fx",it)}){updateCfg(cfg.copy(bubbleLife=it))}
         addSliderRow(b,"Yayılma","İzin genişliği",cfg.bubbleSpread,.2f,1.8f,{String.format(Locale.US,"%.2fx",it)}){updateCfg(cfg.copy(bubbleSpread=it))}
         addSliderRow(b,"Saydamlık","Parçacık opaklığı",cfg.bubbleOpacity,.1f,1f,{"${(it*100).roundToInt()}%"}){updateCfg(cfg.copy(bubbleOpacity=it))}
+        addSliderRow(b,"Yerçekimi","Eksi yukarı, artı aşağı",cfg.bubbleGravity,-1f,1f,{String.format(Locale.US,"%.2f",it)}){updateCfg(cfg.copy(bubbleGravity=it))}
+        addSliderRow(b,"Akış hızı","Parçacığın yolda ilerleme hızı",cfg.bubbleTravelSpeed,.5f,2f,{String.format(Locale.US,"%.2fx",it)}){updateCfg(cfg.copy(bubbleTravelSpeed=it))}
+        addSliderRow(b,"Birleşme gücü","Parçacıklar kapsüle yaklaşırken toplanır",cfg.bubbleMergeStrength,0f,1f,{"${(it*100).roundToInt()}%"}){updateCfg(cfg.copy(bubbleMergeStrength=it))}
     }
 
     private fun buildSettingsTab() {
         val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         val steps = VolumeMath.getMaxMediaStep(am)
+        val permissions=addCard("İzin Merkezi","Android tarafından doğrulanan gerçek izin durumu")
+        addSecondaryButton(permissions,if(isAccessibilityServiceEnabled())"Erişilebilirlik · Aktif" else "Erişilebilirlik · İzin ver"){SystemShortcuts.openAccessibilitySettings(this)}
+        permissions.addView(TextView(this).apply{text="Rahatsız Etmeyin: "+V3Permissions.status(this@MainActivity);setTextColor(textSecondary);setPadding(0,dp(9f),0,0)})
+        addSecondaryButton(permissions,if(V3Permissions.granted(this))"Rahatsız Etmeyin erişimini yönet" else "Rahatsız Etmeyin izni ver"){V3Permissions.open(this)}
         val soundCard = addCard(
             "Hassas Ses ve Kısayollar",
             "Cihazın şu an $steps medya adımı kullanıyor. Basılı tutma hızı kademeli ivmeyle dengelidir."
@@ -5341,13 +5355,13 @@ class MainActivity : Activity() {
 
     private fun isAccessibilityServiceEnabled(): Boolean =
         DiagnosticEngine.safeRun("ServiceCheck", false, countRecovery = false) {
-            val expected = "${packageName}/${VolumeAccessibilityService::class.java.name}"
+            val expected = ComponentName(this,VolumeAccessibilityService::class.java)
             val raw = Settings.Secure.getString(contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
             if (raw.isNullOrBlank()) return@safeRun false
             val sp = TextUtils.SimpleStringSplitter(':')
             sp.setString(raw)
             while (sp.hasNext()) {
-                if (sp.next().equals(expected, ignoreCase = true)) return@safeRun true
+                if (ComponentName.unflattenFromString(sp.next())==expected) return@safeRun true
             }
             false
         }
@@ -5398,7 +5412,7 @@ object MotionComposer {
         return if (entry) when(cfg.entryStyle) {
             EntryStyle.SPRING_POP, EntryStyle.CENTER_EXPAND -> setOf(FxChannel.SCALE)
             EntryStyle.LIQUID_MERGE -> setOf(FxChannel.SCALE, FxChannel.PARTICLE)
-            EntryStyle.EDGE_BULGE -> setOf(FxChannel.PARTICLE)
+            EntryStyle.EDGE_BULGE -> emptySet() // edge wave is separate from detached particle trail
             else -> emptySet()
         } else when(cfg.exitStyle) {
             ExitStyle.CENTER_RETRACT -> setOf(FxChannel.SCALE)
@@ -5416,7 +5430,7 @@ object MotionComposer {
     fun pack(cfg: PrefsConfig, n: Int): PrefsConfig {
         val base = when(n) {
             0 -> cfg.copy(entryStyle=EntryStyle.SMOOTH_SLIDE,exitStyle=ExitStyle.PINCH_SLIDE_DARKEN,entryFx=listOf("SPRING_POP"),exitFx=listOf("SOFT_FADE"))
-            1 -> cfg.copy(entryStyle=EntryStyle.SMOOTH_SLIDE,exitStyle=ExitStyle.FAST_FADE,entryFx=listOf("BUBBLE_TRAIL","ELASTIC_STRETCH","GLASS_REVEAL"),exitFx=listOf("LIQUID_DRAIN","BUBBLE_DISSOLVE"))
+            1 -> cfg.copy(entryStyle=EntryStyle.EDGE_BULGE,exitStyle=ExitStyle.FAST_FADE,entryFx=listOf("BUBBLE_TRAIL","ELASTIC_STRETCH","GLASS_REVEAL"),exitFx=listOf("LIQUID_DRAIN","BUBBLE_DISSOLVE"))
             2 -> cfg.copy(entryStyle=EntryStyle.EDGE_BULGE,exitStyle=ExitStyle.BLADE_RETRACT,entryFx=listOf("SPRING_POP","ELASTIC_STRETCH"),exitFx=listOf("SOFT_FADE"))
             3 -> cfg.copy(entryStyle=EntryStyle.SMOOTH_SLIDE,exitStyle=ExitStyle.CENTER_RETRACT,entryFx=listOf("GLASS_REVEAL","SOFT_FADE","CRYSTAL_DUST"),exitFx=listOf("GLASS_COLLAPSE","CRYSTAL_DUST"))
             4 -> cfg.applySpringPreset(SpringPreset.ELASTIC).copy(entryStyle=EntryStyle.SMOOTH_SLIDE,exitStyle=ExitStyle.FAST_FADE,entryFx=listOf("SPRING_POP","RUBBER_BOUNCE"),exitFx=listOf("ELASTIC_STRETCH","SHRINK"))
@@ -5436,7 +5450,13 @@ class ComposedMotionRenderer(private val density: Float) {
     private val rect = RectF()
     private val path = Path()
     private var list: List<String> = emptyList()
-    fun configure(c: PrefsConfig, entry: Boolean) { list = MotionComposer.selected(c,entry) }
+    private var particleType:MotionFx?=null
+    private var lightType:String?=null
+    fun configure(c: PrefsConfig, entry: Boolean) {
+        list=MotionComposer.selected(c,entry)
+        particleType=MotionFx.values().firstOrNull{it.channel==FxChannel.PARTICLE&&it.name in list}
+        lightType=MotionFx.values().firstOrNull{it.channel==FxChannel.LIGHT&&it.name in list}?.name
+    }
     private fun has(f: MotionFx) = list.contains(f.name)
     fun alpha(t: Float, entering: Boolean): Float {
         val p=t.coerceIn(0f,1f); val e=if(entering) p else 1f-p
@@ -5471,19 +5491,20 @@ class ComposedMotionRenderer(private val density: Float) {
         if(has(MotionFx.TILT)) canvas.rotate(9f*w*(if(entering) 1f else -1f),r.centerX(),r.centerY())
     }
     fun particles(canvas: Canvas, r: RectF, t: Float, entering: Boolean, cfg: PrefsConfig, land: Boolean, w: Float, quality: Float) {
-        val type=list.mapNotNull { n -> MotionFx.values().firstOrNull{it.name==n && it.channel==FxChannel.PARTICLE} }.firstOrNull()?:return
+        val type=particleType?:return
         val p=t.coerceIn(0f,1f); if(p<=0f||p>=1f)return
         val n=(cfg.bubbleCount*quality).roundToInt().coerceIn(2,24)
         val originX=if(land)r.centerX() else if(cfg.overlaySide==OverlaySide.RIGHT)w else 0f
         val originY=if(land)0f else r.centerY()
         for(i in 0 until n) {
             val lag=i.toFloat()/n*.35f
-            val u=((p-lag)/(.65f+cfg.bubbleLife*.25f)).coerceIn(0f,1f);if(u<=0f||u>=1f)continue
+            val u=(((p-lag)*cfg.bubbleTravelSpeed)/(.65f+cfg.bubbleLife*.25f)).coerceIn(0f,1f);if(u<=0f||u>=1f)continue
             val k=if(entering)u else 1f-u
-            val env=sin(Math.PI*u).toFloat(); val a=i*2.399963f
+            val merge=1f-cfg.bubbleMergeStrength*k*k
+            val env=sin(Math.PI*u).toFloat()*min(1f,(1f-p)*8f); val a=i*2.399963f
             val spread=(if(type==MotionFx.PARTICLE_SCATTER) 44f else if(type==MotionFx.ORBIT) 29f else 14f)*density*cfg.bubbleSpread
-            val x=originX+(r.centerX()-originX)*k+cos(a+u*3f)*spread*env
-            val y=originY+(r.centerY()-originY)*k+sin(a+u*3f)*spread*env
+            val x=originX+(r.centerX()-originX)*k+cos(a+u*3f)*spread*env*merge
+            val y=originY+(r.centerY()-originY)*k+sin(a+u*3f)*spread*env*merge+cfg.bubbleGravity*28f*density*u*u*env
             val size=(cfg.bubbleSize*density*(.55f+.45f*(1f-i.toFloat()/n))*env).coerceAtLeast(.7f)
             val black=type==MotionFx.BUBBLE_TRAIL||type==MotionFx.DROPLET_FUSION||type==MotionFx.BUBBLE_DISSOLVE
             paint.style=Paint.Style.FILL;paint.shader=null;paint.color=ColorHelper.withAlpha(if(black)Color.BLACK else cfg.fillColor,env*cfg.bubbleOpacity)
@@ -5493,7 +5514,7 @@ class ComposedMotionRenderer(private val density: Float) {
         paint.style=Paint.Style.FILL
     }
     fun light(canvas: Canvas,r: RectF,t: Float,corner: Float) {
-        val kind=list.firstOrNull{n->MotionFx.values().any{it.name==n&&it.channel==FxChannel.LIGHT}}?:return
+        val kind=lightType?:return
         val p=t.coerceIn(0f,1f);val a=sin(Math.PI*p).toFloat();if(a<=.01f)return
         path.reset();path.addRoundRect(r,corner,corner,Path.Direction.CW);val save=canvas.save();canvas.clipPath(path)
         paint.style=Paint.Style.FILL
@@ -5504,9 +5525,21 @@ class ComposedMotionRenderer(private val density: Float) {
 }
 
 object AdaptiveFrameStats {
-    @Volatile var fps=0f; @Volatile var frameMs=0f; @Volatile var quality=1f
-    private var count=0; private var sum=0f
-    fun sample(dt:Float, refresh:Float) { if(dt<=0f)return;count++;sum+=dt;if(sum>=.5f){fps=count/sum;frameMs=sum/count*1000f;quality=if(fps<refresh*.70f) max(.4f,quality-.15f) else min(1f,quality+.06f);count=0;sum=0f} }
+    @Volatile var fps=0f;private set
+    @Volatile var frameMs=0f;private set
+    @Volatile var quality=1f;private set
+    private var count=0;private var sum=0f;private var rate=0f;private var bad=0;private var good=0
+    fun sample(dt:Float,refresh:Float){
+        if(!dt.isFinite()||dt<=0f)return
+        if(rate!=refresh){count=0;sum=0f;bad=0;good=0;rate=refresh;quality=1f}
+        count++;sum+=dt
+        if(sum<.5f)return
+        fps=count/sum;frameMs=sum/count*1000f
+        if(fps<refresh*.78f){bad++;good=0}else if(fps>=refresh*.9f){good++;bad=0}else{bad=0;good=0}
+        if(bad>=2){quality=max(.4f,quality-.15f);bad=0}
+        if(good>=3){quality=min(1f,quality+.10f);good=0}
+        count=0;sum=0f
+    }
 }
 
 // Android 12+ native local blur, optional and capability-gated. No screen capture.
@@ -5519,9 +5552,9 @@ class ExperimentalGlassBackdrop(private val view: View) {
     private var previousCorner=-1f
     private var logged=false
     fun draw(canvas:Canvas,rect:RectF,corner:Float,cfg:PrefsConfig):Boolean {
-        if(Build.VERSION.SDK_INT<31||!cfg.windowBlurEnabled||cfg.renderMode==RenderMode.LIGHT_FAST||DiagnosticEngine.isSafeFallbackActive()||!view.isAttachedToWindow)return false
+        if(Build.VERSION.SDK_INT<31||!cfg.windowBlurEnabled||cfg.blurRadiusDp<=0f||cfg.renderMode==RenderMode.LIGHT_FAST||DiagnosticEngine.isSafeFallbackActive()||!view.isAttachedToWindow){if(drawable!=null)reset();return false}
         val wm=view.context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
-        if(!runCatching{wm.isCrossWindowBlurEnabled}.getOrDefault(false))return false
+        if(!runCatching{wm.isCrossWindowBlurEnabled}.getOrDefault(false)){if(drawable!=null)reset();return false}
         if(!attempted){attempted=true;runCatching{
             if(OptionalShizuku.ready())runCatching{Class.forName("org.lsposed.hiddenapibypass.HiddenApiBypass").getMethod("addHiddenApiExemptions",Array<String>::class.java).invoke(null,arrayOf("Landroid/view/View;->getViewRootImpl","Landroid/view/ViewRootImpl;->createBackgroundBlurDrawable","Lcom/android/internal/graphics/drawable/BackgroundBlurDrawable;"))}
             val root=View::class.java.getDeclaredMethod("getViewRootImpl").invoke(view)?:return@runCatching
@@ -5538,7 +5571,7 @@ class ExperimentalGlassBackdrop(private val view: View) {
             if(!logged){logged=true;DiagnosticEngine.log(DiagLevel.INFO,"Glass","Native blur drawable available (experimental)")};true
         }.getOrElse{drawable=null;false}
     }
-    fun reset(){drawable=null;attempted=false;previousRadius=-1;previousCorner=-1f;logged=false}
+    fun reset(){runCatching{radiusMethod?.invoke(drawable,0);drawable?.setBounds(0,0,0,0)};drawable=null;radiusMethod=null;cornerMethod=null;attempted=false;previousRadius=-1;previousCorner=-1f;logged=false}
 }
 
 
@@ -5547,7 +5580,8 @@ object AudioCapabilities {
     data class Stream(val id:Int,val label:String,val icon:String)
     val all = listOf(Stream(AudioManager.STREAM_MUSIC,"Medya","♪"),Stream(AudioManager.STREAM_RING,"Zil","♬"),Stream(AudioManager.STREAM_NOTIFICATION,"Bildirim","•"),Stream(AudioManager.STREAM_ALARM,"Alarm","◷"),Stream(11,"Asistan","✦"),Stream(AudioManager.STREAM_SYSTEM,"Sistem","◈"),Stream(AudioManager.STREAM_VOICE_CALL,"Görüşme","☎"),Stream(10,"Erişilebilirlik","◎"))
     fun range(am:AudioManager,id:Int): IntRange? = runCatching {
-        val max=am.getStreamMaxVolume(id);val min=if(Build.VERSION.SDK_INT>=26)am.getStreamMinVolume(id) else if(id==0)1 else 0
+        if(am.isVolumeFixed)return null
+        val max=am.getStreamMaxVolume(id);val min=if(Build.VERSION.SDK_INT>=28)am.getStreamMinVolume(id) else if(id==0)1 else 0
         am.getStreamVolume(id); if(max<=min) null else min..max
     }.getOrNull()
     fun assistantAllowed(am:AudioManager):Boolean?=runCatching { am.javaClass.getMethod("canManageAssistantAudio").invoke(am) as Boolean }.getOrNull()
@@ -5617,7 +5651,7 @@ class AppVolumeMixer(private val context:Context){
 
 class GlassAudioSeekBar(context:Context,private val getConfig:()->PrefsConfig):SeekBar(context){
     private val render=IconAndGlassRenderer(context);private val r=RectF();private val d=resources.displayMetrics.density
-    init{setPadding((8*d).roundToInt(),0,(8*d).roundToInt(),0);splitTrack=false;minimumHeight=(40*d).roundToInt()}
+    init{setPadding((8*d).roundToInt(),0,(8*d).roundToInt(),0);splitTrack=false;thumbOffset=0;minimumHeight=(40*d).roundToInt()}
     override fun onDraw(canvas:Canvas){val c=getConfig();val h=min(height.toFloat(),14*d);r.set(paddingLeft.toFloat(),(height-h)*.5f,(width-paddingRight).toFloat(),(height+h)*.5f);if(r.width()>0)render.drawLiquidGlassBar(canvas,r,h*.5f,progress.toFloat()/max.coerceAtLeast(1),c,1f,.5f,c.renderMode==RenderMode.HIGH_QUALITY_GLASS,true,true,NightModeHelper.resolveDimFactor(c))}
     override fun onDetachedFromWindow(){render.release();super.onDetachedFromWindow()}
 }
@@ -5655,17 +5689,17 @@ class FixedGlassAudioCenter(context:Context,private val cfgProvider:()->PrefsCon
         val range=AudioCapabilities.range(am,s.id)
         val line=LinearLayout(context).apply{orientation=HORIZONTAL;gravity=Gravity.CENTER_VERTICAL;setPadding(dp(3),0,dp(3),0)}
         val name=label("${s.icon} ${s.label}",11.5f);line.addView(name,LayoutParams(dp(79),dp(40)))
-        if(range==null||s.id==11&&AudioCapabilities.assistantAllowed(am)==false){line.addView(button(if(s.id==11)"İzin / Ayarlar" else "Destek yok"){if(s.id==11){onCloseRequested();AudioCapabilities.assistantSettings(context)}}.apply{isEnabled=s.id==11},LayoutParams(0,dp(38),1f));parent.addView(line);return}
+        if(range==null||s.id==11&&AudioCapabilities.assistantAllowed(am)!=true){line.addView(button(if(s.id==11)"İzin / Ayarlar" else "Destek yok"){if(s.id==11){onCloseRequested();AudioCapabilities.assistantSettings(context)}}.apply{isEnabled=s.id==11},LayoutParams(0,dp(38),1f));parent.addView(line);return}
         val seek=GlassAudioSeekBar(context,cfgProvider).apply{max=range.last-range.first;progress=((AudioCapabilities.read(am,s.id)?:range.first)-range.first).coerceIn(0,max);contentDescription=s.label};val pct=label("",10f).apply{gravity=Gravity.END or Gravity.CENTER_VERTICAL}
         line.addView(seek,LayoutParams(0,dp(40),1f));line.addView(pct,LayoutParams(dp(35),dp(40)));controls[s.id]=seek to pct
-        seek.setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener{override fun onStartTrackingTouch(s:SeekBar?){tracking=true};override fun onStopTrackingTouch(s:SeekBar?){tracking=false;syncMediaFromExternal()};override fun onProgressChanged(sb:SeekBar?,p:Int,user:Boolean){if(!user)return;val actual=AudioCapabilities.set(am,s.id,p+range.first);if(actual==null){pct.text="İzin";return};pct.text="${((actual-range.first)*100f/(range.last-range.first)).roundToInt()}%"}})
+        seek.setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener{override fun onStartTrackingTouch(s:SeekBar?){tracking=true};override fun onStopTrackingTouch(s:SeekBar?){tracking=false;syncMediaFromExternal()};override fun onProgressChanged(sb:SeekBar?,p:Int,user:Boolean){if(!user)return;val actual=AudioCapabilities.set(am,s.id,p+range.first);if(actual==null){pct.text="İzin";return};val real=(actual-range.first).coerceIn(0,range.last-range.first);if(sb!=null&&real!=p)sb.progress=real;pct.text="${(real*100f/(range.last-range.first)).roundToInt()}%"}})
         parent.addView(line)
     }
     private fun main(p:LinearLayout){
         val c=cfgProvider();val chosen=if(c.smartVisibility && (am.mode==AudioManager.MODE_IN_CALL||am.mode==AudioManager.MODE_IN_COMMUNICATION))listOf(0,3,2) else if(c.smartVisibility&&am.mode==7)listOf(11,3,2) else c.pinnedStreams
         val ids=chosen.distinct().take(3).ifEmpty{listOf(3)};ids.forEach{id->AudioCapabilities.all.firstOrNull{it.id==id}?.let{stream(p,it)}}
         val prev=button("‹‹"){VolumeMath.dispatchMediaKey(am,KeyEvent.KEYCODE_MEDIA_PREVIOUS)};val pp=button(if(am.isMusicActive)"Ⅱ" else "▶"){VolumeMath.dispatchMediaKey(am,KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE);h.postDelayed({syncMediaFromExternal()},180)};play=pp;row(p,listOf(prev,pp,button("››"){VolumeMath.dispatchMediaKey(am,KeyEvent.KEYCODE_MEDIA_NEXT)}))
-        row(p,listOf("Sesli" to AudioManager.RINGER_MODE_NORMAL,"Titreşim" to AudioManager.RINGER_MODE_VIBRATE,"Sessiz" to AudioManager.RINGER_MODE_SILENT).map{(name,mode)->button(name,am.ringerMode==mode){runCatching{am.ringerMode=mode}.onFailure{onCloseRequested();SystemShortcuts.openDndAccessSettings(context)};rebuild(false)}})
+        row(p,listOf("Sesli" to AudioManager.RINGER_MODE_NORMAL,"Titreşim" to AudioManager.RINGER_MODE_VIBRATE,"Sessiz" to AudioManager.RINGER_MODE_SILENT).map{(name,mode)->button(name,am.ringerMode==mode){if(!V3Permissions.ringer(context,am,mode)){onCloseRequested()}else rebuild(false)}})
     }
     private fun more(p:LinearLayout){AudioCapabilities.all.forEach{stream(p,it)};info(p,"Ana sayfada gösterilecek 3 kanal");val cfg=cfgProvider();AudioCapabilities.all.forEach{s->p.addView(button((if(s.id in cfg.pinnedStreams)"✓ " else "+ ")+s.label){val old=cfgProvider();val next=if(s.id in old.pinnedStreams)old.pinnedStreams.filter{it!=s.id} else (old.pinnedStreams+s.id).takeLast(3);onConfigChanged(old.copy(pinnedStreams=next));rebuild(false)})}}
     private var mixerGeneration=0
@@ -5700,3 +5734,78 @@ class FixedGlassAudioCenter(context:Context,private val cfgProvider:()->PrefsCon
 object MixerWork { val executor=java.util.concurrent.Executors.newSingleThreadExecutor() }
 
 object SharedAudioEffects { val eq=RealEqualizerController() }
+
+// ===== V3: deterministic input ownership and frame scheduling =====
+private class V3KeyState {
+    data class Decision(val consume:Boolean,val apply:Boolean,val first:Boolean,val pass:Boolean)
+    private data class Held(val pass:Boolean,val start:Long,var last:Long,val order:Long,var active:Boolean=true)
+    private val keys=HashMap<Int,Held>(2)
+    private var sequence=0L
+    fun down(code:Int,repeat:Int,now:Long,pass:Boolean):Decision {
+        if(repeat==0){
+            keys[code]=Held(pass,now,now,++sequence)
+            return Decision(!pass,!pass,true,pass)
+        }
+        val k=keys[code]?:return Decision(false,false,false,true)
+        k.active=true
+        if(k.pass)return Decision(false,false,false,true)
+        if(keys.values.any{it.active&&it.order>k.order})return Decision(true,false,false,false)
+        val delay=when {now-k.start<1000L->95L;now-k.start<2000L->65L;else->45L}
+        val apply=now-k.last>=delay
+        if(apply)k.last=now
+        return Decision(true,apply,false,false)
+    }
+    fun up(code:Int):Boolean=keys.remove(code)?.let{!it.pass}?:false
+    fun anyActive()=keys.values.any{it.active}
+    fun expire(){keys.values.forEach{it.active=false}}
+    fun clear(){keys.clear()}
+}
+
+private class V3FramePacer {
+    private var due=0.0
+    private var previous=0L
+    private var previousRate=0f
+    fun reset(){due=0.0;previous=0L;previousRate=0f}
+    // Fractional scheduling: 90 FPS on a 120Hz display alternates 1/2-vsync gaps.
+    fun accept(now:Long,rate:Float):Float? {
+        val hz=rate.coerceIn(30f,240f)
+        val period=1_000_000_000.0/hz
+        if(previous==0L||hz!=previousRate||now<=previous||now-previous>250_000_000L){
+            previous=now;previousRate=hz;due=now+period;return 1f/hz
+        }
+        if(now+period*.055<due)return null
+        val dt=(now-previous)/1_000_000_000f
+        previous=now
+        do{due+=period}while(due<=now+period*.055)
+        return dt
+    }
+}
+
+private object V3Permissions {
+    private const val DND="android.permission.ACCESS_NOTIFICATION_POLICY"
+    @Suppress("DEPRECATION")
+    fun declared(c:Context):Boolean=runCatching{
+        c.packageManager.getPackageInfo(c.packageName,android.content.pm.PackageManager.GET_PERMISSIONS)
+            .requestedPermissions?.contains(DND)==true
+    }.getOrDefault(false)
+    fun granted(c:Context):Boolean=Build.VERSION.SDK_INT<23||runCatching{
+        (c.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).isNotificationPolicyAccessGranted
+    }.getOrDefault(false)
+    fun status(c:Context):String=when{
+        Build.VERSION.SDK_INT<23->"Bu Android sürümünde özel izin gerekmiyor"
+        !declared(c)->"Manifest eksik: ACCESS_NOTIFICATION_POLICY"
+        granted(c)->"İzin verildi"
+        else->"Kullanıcı onayı gerekiyor"
+    }
+    fun open(c:Context){
+        if(Build.VERSION.SDK_INT<23)return
+        if(!declared(c)){Toast.makeText(c,"APK manifestinde ACCESS_NOTIFICATION_POLICY eksik. Yeni APK kurulmalı.",Toast.LENGTH_LONG).show();return}
+        if(!runCatching{c.startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));true}.getOrDefault(false)){
+            Toast.makeText(c,"Ayarlar > Özel erişim > Rahatsız Etmeyin erişimi",Toast.LENGTH_LONG).show()
+        }
+    }
+    fun ringer(c:Context,am:AudioManager,mode:Int):Boolean {
+        if(mode==AudioManager.RINGER_MODE_SILENT&&!granted(c)){open(c);return false}
+        return try{am.ringerMode=mode;am.ringerMode==mode}catch(e:SecurityException){open(c);false}catch(e:Exception){DiagnosticEngine.log(DiagLevel.WARN,"Ringer",e.toString());false}
+    }
+}
